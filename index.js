@@ -27,7 +27,11 @@ app.use('/api/app', AppRouter);
 
 const PORT = process.env.PORT || 5500;
 
-ConnectDB().then(() => {
+ConnectDB().then((connected) => {
+    if (!connected) {
+        process.exitCode = 1;
+        return;
+    }
     app.listen(PORT, () => {
         console.log(`App is listen on the port number ${PORT}`);
     })
