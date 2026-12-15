@@ -8,20 +8,16 @@ const fetchProfileConsumer = async (req, res, next) => {
         const token = req.header('Authorization');
 
         if (!token) {
-            return res.status(401).json({ msg: "Unauthorized access, token not be provided" })
+            return res.status(401).json({ msg: "Sign in to continue." })
         }
 
         const jwt_token = token.replace("Bearer ", "");
         const is_verify = jwt.verify(jwt_token, SECRET_KEY);
 
-        console.log("🔍 Decoded token:", is_verify);
-
-        // ✅ Password bhi le lo (select({ password: 0 }) hatao)
-        const fetchData = await ConsumerModel.findOne({ email: is_verify.email }).select({ password: 0 });
-        // ❌ Pehle: .select({ password: 0 }) - isme password nahi aata tha
-
-        console.log("👤 Consumer found:", fetchData ? fetchData.name : "Not found");
-        console.log("🔑 Password in DB:", fetchData ? fetchData.password : "No password");
+        if (!is_verify.email) return res.status(401).json({ msg: "Invalid session" });
+        const filter = { email: is_verify.email };
+        if (is_verify.sub) filter._id = is_verify.sub;
+        const fetchData = await ConsumerModel.findOne(filter).select({ password: 0 });
 
         if (!fetchData) {
             return res.status(404).json({ msg: "Consumer not found" });

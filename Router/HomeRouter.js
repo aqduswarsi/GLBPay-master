@@ -1,3 +1,4 @@
+const verifyConsumerPassword = require('./verifyConsumerPassword');
 require("dotenv").config();
 const express = require('express');
 const HomeRouter = express.Router();
@@ -922,16 +923,16 @@ HomeRouter.post('/consumer-login', async (req, res) => {
             return res.status(404).json({ msg: "Invalid Creadential" })
         }
 
-        if (getConsumer.password !== password) {
+        if (!await verifyConsumerPassword(password, getConsumer.password)) {
             return res.status(401).json({ msg: "Invalid Creadentials" })
         }
 
-        const newToken = jwt.sign({ email: getConsumer.email }, SECRET_KEY, { expiresIn: "365d" });
+        const newToken = jwt.sign({ sub: String(getConsumer._id), email: getConsumer.email }, SECRET_KEY, { expiresIn: "365d" });
 
         return res.status(201).json({ msg: "Consumer Login Successfully !", token: newToken });
 
     } catch (error) {
-        console.error(`Error from the consumer login api and error is the ${error}`)
+        return res.status(500).json({ msg: "Unable to log in." });
     }
 })
 

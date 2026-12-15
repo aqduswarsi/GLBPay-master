@@ -1,3 +1,5 @@
+const verifyConsumerPassword = require('./verifyConsumerPassword');
+const bcryptjs = require('bcryptjs');
 const express = require('express');
 const AppRouter = express.Router();
 const fetchProfileConsumer = require('../Middlewares/ConsumerProfileChecker');
@@ -249,29 +251,41 @@ AppRouter.put('/change-password', fetchProfileConsumer, async (req, res) => {
         const consumer = req.cprofile;
         if (!consumer) return res.status(401).json({ msg: "Unauthorized access" });
 
-        const { old_password, new_password } = req.body;
-        if (!old_password || !new_password) {
-            return res.status(400).json({ msg: "Old password and new password are required !" });
+        const { old_password, new_password } = req.body || {};
+        if (typeof old_password !== 'string' || !old_password ||
+            typeof new_password !== 'string' || !new_password.trim()) {
+            return res.status(400).json({ msg: "Current and new passwords are required." });
+        }
+        if (new_password !== new_password.trim()) {
+            return res.status(400).json({ msg: "Remove leading or trailing spaces." });
+        }
+        if (Buffer.byteLength(new_password, 'utf8') > 72) {
+            return res.status(400).json({ msg: "New password exceeds the 72-byte limit." });
         }
 
-        const dbPass = consumer.password ? consumer.password.trim() : "";
-        const oldPass = old_password.trim();
-
-        if (dbPass !== oldPass) {
-            return res.status(401).json({ msg: "Old password is incorrect !" });
-        }
-
-        if (oldPass === new_password.trim()) {
-            return res.status(400).json({ msg: "New password cannot be same as old password !" });
-        }
-
+        // Keep passwords out of req.cprofile and the public profile response.
         const ConsumerModel = require('../Models/ConsumerModel');
-        await ConsumerModel.findByIdAndUpdate(consumer._id, { password: new_password.trim() });
+        const account = await ConsumerModel.findById(consumer._id).select('password');
+        if (!account || !await verifyConsumerPassword(old_password, account.password)) {
+            return res.status(400).json({ msg: "Current password is incorrect." });
+        }
+        if (await verifyConsumerPassword(new_password, account.password)) {
+            return res.status(400).json({ msg: "Choose a different new password." });
+        }
+
+        const password = await bcryptjs.hash(new_password, 10);
+        const updated = await ConsumerModel.findOneAndUpdate(
+            { _id: consumer._id, password: account.password },
+            { $set: { password } }
+        );
+        if (!updated) {
+            return res.status(409).json({ msg: "Password already changed. Please log in again." });
+        }
 
         return res.status(200).json({ msg: "Password changed successfully !" });
 
     } catch (error) {
-        console.error(`Error from changing password ${error}`);
+        console.error("Password update failed");
         return res.status(500).json({ msg: "Server Error" });
     }
 });
