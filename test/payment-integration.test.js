@@ -104,7 +104,8 @@ test('combined balances, atomic transfers, external settlement and website repor
     assert.equal((await local({ localDebit: false })).code, 400);
     assert.equal((await local({ upiPin: '9999' })).code, 401);
     assert.equal((await local({ amount: 70.36 })).code, 400);
-    assert.equal((await balance(3)).balance, 70.35);
+    const before = await balance(3);
+    assert.equal(before.balance, 70.35);
     const [first, retry] = await Promise.all([local(), local()]);
     assert.equal(first.code, 200);
     assert.equal(retry.code, 200);
@@ -114,7 +115,17 @@ test('combined balances, atomic transfers, external settlement and website repor
     assert.equal(tx.debitStatus, 'posted');
     assert.equal(tx.remainingBalance, 0);
     assert.equal((await balance(3)).balance, 0);
-    assert.equal((await balance(3)).held, 0);
+    const after = await balance(3);
+    assert.equal(after.held, 0);
+    // Re-read persisted postings independently of the API and transaction session.
+    const saved = await Saving.collection.findOne({ saving_number: 333 });
+    const ledger = await Entry.collection.find({ accountno: 333 }).toArray();
+    assert.equal(saved.initital_d, '50.20');
+    assert.equal(ledger.length, 2);
+    const total = ledger.reduce((sum, row) => sum + Math.round(row.deposit_amount * 100),
+        Math.round(Number(saved.initital_d) * 100));
+    assert.equal(total, Math.round(after.balance * 100));
+    assert.equal(Math.round((before.balance - after.balance) * 100), 7035);
     assert.equal((await local({ amount: 1 })).code, 400);
     const debits = (await list()).filter(row => row.account === 333);
     assert.equal(debits.length, 1);
