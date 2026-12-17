@@ -1,3 +1,4 @@
+const { balancePaise, transfer } = require('./glbTransfer');
 const { isPin, verifyPin } = require('./verifyPin');
 const verifyConsumerPassword = require('./verifyConsumerPassword');
 const bcryptjs = require('bcryptjs');
@@ -19,7 +20,7 @@ AppRouter.get('/consumer-profile', fetchProfileConsumer, async (req, res) => {
     }
 });
 
-// 2. Account Balance (Sirf Total Deposited)
+// 2. Account Balance (opening deposit plus ledger entries)
 AppRouter.post('/account-balance', fetchProfileConsumer, async (req, res) => {
     try {
         const consumer = req.cprofile;
@@ -50,7 +51,7 @@ AppRouter.post('/account-balance', fetchProfileConsumer, async (req, res) => {
         if (!await verifyPin(account, upiPin, res)) return;
 
         const renewals = await newRenuwalSavingModel.find({ accountno: account.saving_number });
-        const total_deposited = renewals.reduce((sum, r) => sum + Number(r.deposit_amount), 0);
+        const total_deposited = balancePaise(account, renewals) / 100;
 
         return res.status(200).json({
             msg: "Account balance fetched successfully !",
@@ -109,7 +110,7 @@ AppRouter.post('/transactions', fetchProfileConsumer, async (req, res) => {
             .sort({ createdAt: -1 });
 
         // ✅ Calculate balance info
-        const total_deposited = transactions.reduce((sum, t) => sum + Number(t.deposit_amount), 0);
+        const total_deposited = balancePaise(account, transactions) / 100;
         const total_credits = transactions.filter(t => t.deposit_amount > 0).reduce((sum, t) => sum + Number(t.deposit_amount), 0);
         const total_debits = transactions.filter(t => t.deposit_amount < 0).reduce((sum, t) => sum + Math.abs(Number(t.deposit_amount)), 0);
 
@@ -191,7 +192,7 @@ AppRouter.post('/mini-statement', fetchProfileConsumer, async (req, res) => {
             .find({ accountno: account.saving_number })
             .sort({ createdAt: 1 });
 
-        let runningBalance = 0;
+        let runningBalance = balancePaise(account, []) / 100;
         const balanceMap = {};
         allTransactions.forEach(t => {
             runningBalance += Number(t.deposit_amount);
@@ -324,7 +325,7 @@ AppRouter.post('/passbook', fetchProfileConsumer, async (req, res) => {
             .sort({ createdAt: 1 });
 
         // ✅ Build passbook with running balance
-        let running_balance = 0;
+        let running_balance = balancePaise(account, []) / 100;
         const passbook = allTransactions.map(txn => {
             const amount = Number(txn.deposit_amount);
             running_balance += amount;
@@ -379,7 +380,7 @@ AppRouter.post('/passbook', fetchProfileConsumer, async (req, res) => {
                     total_entries: passbook.length,
                     total_credits: totalCredits,
                     total_debits: totalDebits,
-                    opening_balance: 0,
+                    opening_balance: balancePaise(account, []) / 100,
                     closing_balance: running_balance
                 },
                 passbook: passbook
@@ -427,7 +428,7 @@ AppRouter.post('/my-account-details', fetchProfileConsumer, async (req, res) => 
 
         // ✅ Get balance for this account
         const renewals = await newRenuwalSavingModel.find({ accountno: account.saving_number });
-        const total_deposited = renewals.reduce((sum, r) => sum + Number(r.deposit_amount), 0);
+        const total_deposited = balancePaise(account, renewals) / 100;
         const renewalCount = renewals.length;
 
         // ✅ Get recent transactions (last 5)
@@ -628,87 +629,7 @@ AppRouter.get('/get-account-upi/:accountNumber', fetchProfileConsumer, async (re
 
 
 // 11. Bank Transfer (Account to Account + UPI PIN Required)
-AppRouter.post('/bank-transfer', fetchProfileConsumer, async (req, res) => {
-    try {
-        const sender = req.cprofile;
-        if (!sender) return res.status(401).json({ msg: "Unauthorized access" });
-
-        const { senderAccountNumber, receiverAccountNumber, amount, upiPin, note } = req.body;
-
-        if (!senderAccountNumber || !receiverAccountNumber || !amount || amount <= 0 || !upiPin) {
-            return res.status(400).json({ msg: "All fields are required !" });
-        }
-
-        const senderAccount = await SavingModel.findOne({
-            saving_number: senderAccountNumber,
-            membership_id: sender.membership_no
-        }).select('+upiPin');
-
-        if (!senderAccount) return res.status(404).json({ msg: "Sender account not found !" });
-        if (!senderAccount.isUpiActive) return res.status(400).json({ msg: "Sender UPI not active !" });
-        if (!await verifyPin(senderAccount, upiPin, res)) return;
-
-        const allDeposits = await newRenuwalSavingModel.find({ accountno: senderAccount.saving_number });
-        const senderBalance = allDeposits.reduce((sum, r) => sum + Number(r.deposit_amount), 0);
-
-        if (senderBalance < amount) return res.status(400).json({ msg: "Insufficient balance !" });
-        if (String(senderAccountNumber) === String(receiverAccountNumber)) {
-            return res.status(400).json({ msg: "Cannot transfer to your own account !" });
-        }
-
-        // ✅ Sender debit
-        const debitEntry = new newRenuwalSavingModel({
-            accountno: senderAccount.saving_number,
-            holdername: sender.name,
-            phone: sender.phone,
-            branch: senderAccount.branch,
-            deposit_amount: -amount,
-            deposit_by: `Bank transfer to ${receiverAccountNumber}`
-        });
-        await debitEntry.save();
-
-        // ✅ Receiver credit (if account exists)
-        const receiverAccount = await SavingModel.findOne({ saving_number: receiverAccountNumber });
-        if (receiverAccount && receiverAccount.isUpiActive) {
-            const ConsumerModel = require('../Models/ConsumerModel');
-            const receiverConsumer = await ConsumerModel.findOne({ membership_no: receiverAccount.membership_id });
-
-            if (receiverConsumer) {
-                const creditEntry = new newRenuwalSavingModel({
-                    accountno: receiverAccount.saving_number,
-                    holdername: receiverConsumer.name,
-                    phone: receiverConsumer.phone,
-                    branch: receiverAccount.branch,
-                    deposit_amount: amount,
-                    deposit_by: `Bank transfer from ${sender.name} (${senderAccountNumber})`
-                });
-                await creditEntry.save();
-            }
-        }
-
-        return res.status(200).json({
-            msg: "Bank transfer completed successfully !",
-            transaction: {
-                from: {
-                    name: sender.name,
-                    account: senderAccount.saving_number
-                },
-                to: {
-                    account: receiverAccountNumber,
-                    status: receiverAccount && receiverAccount.isUpiActive ? "completed" : "completed"
-                },
-                amount: amount,
-                note: note || "N/A",
-                timestamp: new Date().toISOString(),
-                transactionId: debitEntry._id
-            }
-        });
-
-    } catch (error) {
-        console.error(`Error from bank transfer: ${error}`);
-        return res.status(500).json({ msg: "Server Error", error: error.message });
-    }
-});
+AppRouter.post('/bank-transfer', fetchProfileConsumer, transfer(true));
 
 // 12. Get All UPI IDs
 AppRouter.get('/my-upi-ids', fetchProfileConsumer, async (req, res) => {
@@ -773,7 +694,7 @@ AppRouter.get('/get-all-active-upi', fetchProfileConsumer, async (req, res) => {
             });
         }
 
-        return res.status(200).json({ msg: "Data fetched duccessfully !", data: get_active_upi_q });
+        return res.status(200).json({ msg: "Data fetched duccessfully !", glbTransfers: true, data: get_active_upi_q });
     } catch (error) {
         console.error(`Error from fetching the upi ids and error is the ${error}`)
     }
@@ -801,161 +722,7 @@ AppRouter.get('/get-all-inactive-upi', fetchProfileConsumer, async (req, res) =>
 })
 
 //upi transfer api
-AppRouter.post('/upi-transfer', fetchProfileConsumer, async (req, res) => {
-    try {
-        const sender = req.cprofile;
-
-        if (!sender) {
-            return res.status(401).json({ msg: "Unauthorized access" });
-        }
-
-        const { senderUpiId, receiverUpiId, amount, upiPin, note } = req.body;
-
-        if (!senderUpiId || !receiverUpiId || !amount || amount <= 0 || !upiPin) {
-            return res.status(400).json({ msg: "All fields are required !" });
-        }
-
-        // ==========================
-        // 1. Sender Verification
-        // ==========================
-        const senderAccount = await SavingModel.findOne({
-            upiIds: { $in: [senderUpiId] },
-            membership_id: sender.membership_no
-        }).select('+upiPin');
-
-        if (!senderAccount) {
-            return res.status(404).json({ msg: "Sender UPI ID not found !" });
-        }
-
-        if (!senderAccount.isUpiActive) {
-            return res.status(400).json({ msg: "Sender UPI is not active !" });
-        }
-
-        if (!await verifyPin(senderAccount, upiPin, res)) return;
-
-        // ==========================
-        // 2. Sender Balance Check
-        // ==========================
-        const allDeposits = await newRenuwalSavingModel.find({
-            accountno: senderAccount.saving_number
-        });
-
-        const senderBalance = allDeposits.reduce(
-            (sum, item) => sum + Number(item.deposit_amount),
-            0
-        );
-
-        const minimumBalance = Number(senderAccount.minimum_d) || 0;
-        const availableBalance = Math.max(0, senderBalance - minimumBalance);
-
-        if (availableBalance < Number(amount)) {
-            return res.status(400).json({
-                msg: `Insufficient balance ! Available: ₹${availableBalance}`
-            });
-        }
-
-        // ==========================
-        // 3. Debit Sender
-        // ==========================
-        const debitEntry = new newRenuwalSavingModel({
-            accountno: senderAccount.saving_number,
-            holdername: sender.name,
-            phone: sender.phone,
-            branch: senderAccount.branch,
-            deposit_amount: -Number(amount),
-            deposit_by: `UPI to ${receiverUpiId}`
-        });
-
-        await debitEntry.save();
-
-        // ==========================
-        // 4. Credit Receiver
-        // ==========================
-        const ConsumerModel = require("../Models/ConsumerModel");
-
-        const receiverAccount = await SavingModel.findOne({
-            upiIds: { $in: [receiverUpiId] }
-        });
-
-        let receiverStatus = "completed";
-
-        if (receiverAccount && receiverAccount.isUpiActive) {
-            // Inside Bank (GLBPay user)
-            const receiverConsumer = await ConsumerModel.findOne({
-                membership_no: receiverAccount.membership_id
-            });
-
-            const creditEntry = new newRenuwalSavingModel({
-                accountno: receiverAccount.saving_number,
-                holdername: receiverConsumer
-                    ? receiverConsumer.name
-                    : receiverUpiId.split("@")[0],
-                phone: receiverConsumer
-                    ? receiverConsumer.phone
-                    : "NA",
-                branch: receiverAccount.branch || "NA",
-                deposit_amount: Number(amount),
-                deposit_by: `UPI from ${sender.name} (${senderUpiId})`
-            });
-
-            await creditEntry.save();
-
-        } else {
-            // Outside GLBPay User
-            const receiverUsername = receiverUpiId.split("@")[0];
-            
-            // Username me se string ko number me parse kar rahe hain
-            const parsedAccountNo = parseInt(receiverUsername, 10);
-            
-            // Agar parse hue number valid hain to wo, varna default 0 safe-side ke liye
-            const safeAccountNo = !isNaN(parsedAccountNo) ? parsedAccountNo : 0;
-
-            const creditEntry = new newRenuwalSavingModel({
-                accountno: safeAccountNo, // ✅ Fixed: Ab Mongoose cast error nahi dega
-                holdername: receiverUsername,
-                phone: "NA",
-                branch: "NA",
-                deposit_amount: Number(amount),
-                deposit_by: `UPI to ${receiverUpiId} (From: ${sender.name} - ${senderUpiId})`
-            });
-
-            await creditEntry.save();
-
-            receiverStatus = "outside_bank";
-        }
-
-        // ==========================
-        // 5. Success Response
-        // ==========================
-        return res.status(200).json({
-            msg: "UPI transfer completed successfully!",
-            transaction: {
-                from: {
-                    name: sender.name,
-                    account: senderAccount.saving_number,
-                    upiId: senderUpiId
-                },
-                to: {
-                    upiId: receiverUpiId,
-                    status: receiverStatus
-                },
-                amount: Number(amount),
-                note: note || "N/A",
-                timestamp: new Date().toISOString(),
-                transactionId: debitEntry._id
-            }
-        });
-
-    } catch (error) {
-        console.error("Error from UPI transfer:", error);
-
-        return res.status(500).json({
-            msg: "Server Error",
-            error: error.message
-        });
-    }
-});
-
+AppRouter.post('/upi-transfer', fetchProfileConsumer, transfer(false));
 
 // 14. Get UPI ID by Account Number
 AppRouter.get('/get-primary-upi/:accountNumber', fetchProfileConsumer, async (req, res) => {
