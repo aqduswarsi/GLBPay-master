@@ -1,3 +1,4 @@
+const { isPin, verifyPin } = require('./verifyPin');
 const verifyConsumerPassword = require('./verifyConsumerPassword');
 const bcryptjs = require('bcryptjs');
 const express = require('express');
@@ -36,7 +37,7 @@ AppRouter.post('/account-balance', fetchProfileConsumer, async (req, res) => {
         const account = await SavingModel.findOne({
             saving_number: accountNumber,
             membership_id: consumer.membership_no
-        });
+        }).select('+upiPin');
 
         if (!account) {
             return res.status(404).json({ msg: "Account not found for this consumer !" });
@@ -46,9 +47,7 @@ AppRouter.post('/account-balance', fetchProfileConsumer, async (req, res) => {
             return res.status(400).json({ msg: "UPI is not activated for this account ! Please activate UPI first." });
         }
 
-        if (account.upiPin !== upiPin) {
-            return res.status(401).json({ msg: "Invalid UPI PIN !" });
-        }
+        if (!await verifyPin(account, upiPin, res)) return;
 
         const renewals = await newRenuwalSavingModel.find({ accountno: account.saving_number });
         const total_deposited = renewals.reduce((sum, r) => sum + Number(r.deposit_amount), 0);
@@ -90,7 +89,7 @@ AppRouter.post('/transactions', fetchProfileConsumer, async (req, res) => {
         const account = await SavingModel.findOne({
             saving_number: accountNumber,
             membership_id: consumer.membership_no
-        });
+        }).select('+upiPin');
 
         if (!account) {
             return res.status(404).json({ msg: "Account not found for this consumer !" });
@@ -102,9 +101,7 @@ AppRouter.post('/transactions', fetchProfileConsumer, async (req, res) => {
         }
 
         // ✅ Verify UPI PIN
-        if (account.upiPin !== upiPin) {
-            return res.status(401).json({ msg: "Invalid UPI PIN !" });
-        }
+        if (!await verifyPin(account, upiPin, res)) return;
 
         // ✅ Get transactions for this specific account
         const transactions = await newRenuwalSavingModel
@@ -169,7 +166,7 @@ AppRouter.post('/mini-statement', fetchProfileConsumer, async (req, res) => {
         const account = await SavingModel.findOne({
             saving_number: accountNumber,
             membership_id: consumer.membership_no
-        });
+        }).select('+upiPin');
 
         if (!account) {
             return res.status(404).json({ msg: "Account not found for this consumer !" });
@@ -181,9 +178,7 @@ AppRouter.post('/mini-statement', fetchProfileConsumer, async (req, res) => {
         }
 
         // ✅ Verify UPI PIN
-        if (account.upiPin !== upiPin) {
-            return res.status(401).json({ msg: "Invalid UPI PIN !" });
-        }
+        if (!await verifyPin(account, upiPin, res)) return;
 
         // ✅ Get last 10 transactions for this specific account
         const miniStatement = await newRenuwalSavingModel
@@ -309,7 +304,7 @@ AppRouter.post('/passbook', fetchProfileConsumer, async (req, res) => {
         const account = await SavingModel.findOne({
             saving_number: accountNumber,
             membership_id: consumer.membership_no
-        });
+        }).select('+upiPin');
 
         if (!account) {
             return res.status(404).json({ msg: "Account not found for this consumer !" });
@@ -321,9 +316,7 @@ AppRouter.post('/passbook', fetchProfileConsumer, async (req, res) => {
         }
 
         // ✅ Verify UPI PIN
-        if (account.upiPin !== upiPin) {
-            return res.status(401).json({ msg: "Invalid UPI PIN !" });
-        }
+        if (!await verifyPin(account, upiPin, res)) return;
 
         // ✅ Get all transactions for this account (oldest first)
         const allTransactions = await newRenuwalSavingModel
@@ -418,7 +411,7 @@ AppRouter.post('/my-account-details', fetchProfileConsumer, async (req, res) => 
         const account = await SavingModel.findOne({
             saving_number: accountNumber,
             membership_id: consumer.membership_no
-        });
+        }).select('+upiPin');
 
         if (!account) {
             return res.status(404).json({ msg: "Account not found for this consumer !" });
@@ -430,9 +423,7 @@ AppRouter.post('/my-account-details', fetchProfileConsumer, async (req, res) => 
         }
 
         // ✅ Verify UPI PIN
-        if (account.upiPin !== upiPin) {
-            return res.status(401).json({ msg: "Invalid UPI PIN !" });
-        }
+        if (!await verifyPin(account, upiPin, res)) return;
 
         // ✅ Get balance for this account
         const renewals = await newRenuwalSavingModel.find({ accountno: account.saving_number });
@@ -515,7 +506,7 @@ AppRouter.post('/activate-upi', fetchProfileConsumer, async (req, res) => {
         if (!upiPin || !confirmPin) {
             return res.status(400).json({ msg: "UPI PIN and Confirm PIN are required !" });
         }
-        if (upiPin.length !== 4 || !/^\d{4}$/.test(upiPin)) {
+        if (!isPin(upiPin)) {
             return res.status(400).json({ msg: "UPI PIN must be exactly 4 digits !" });
         }
         if (upiPin !== confirmPin) {
@@ -526,7 +517,7 @@ AppRouter.post('/activate-upi', fetchProfileConsumer, async (req, res) => {
         const account = await SavingModel.findOne({
             saving_number: accountNumber,
             membership_id: consumer.membership_no
-        });
+        }).select('+upiPin');
 
         if (!account) {
             return res.status(404).json({ msg: "Account not found for this consumer !" });
@@ -575,7 +566,7 @@ AppRouter.post('/activate-upi', fetchProfileConsumer, async (req, res) => {
 
         // ✅ Update account with UPI IDs and PIN
         account.upiIds = upiIds;
-        account.upiPin = upiPin;
+        account.upiPin = await bcryptjs.hash(upiPin, 10);
         account.isUpiActive = true;
         await account.save();
 
@@ -612,7 +603,7 @@ AppRouter.get('/get-account-upi/:accountNumber', fetchProfileConsumer, async (re
         const account = await SavingModel.findOne({
             saving_number: parseInt(accountNumber),
             membership_id: consumer.membership_no
-        });
+        }).select('+upiPin');
 
         if (!account) {
             return res.status(404).json({ msg: "Account not found for this consumer !" });
@@ -651,11 +642,11 @@ AppRouter.post('/bank-transfer', fetchProfileConsumer, async (req, res) => {
         const senderAccount = await SavingModel.findOne({
             saving_number: senderAccountNumber,
             membership_id: sender.membership_no
-        });
+        }).select('+upiPin');
 
         if (!senderAccount) return res.status(404).json({ msg: "Sender account not found !" });
         if (!senderAccount.isUpiActive) return res.status(400).json({ msg: "Sender UPI not active !" });
-        if (senderAccount.upiPin !== upiPin) return res.status(401).json({ msg: "Invalid UPI PIN !" });
+        if (!await verifyPin(senderAccount, upiPin, res)) return;
 
         const allDeposits = await newRenuwalSavingModel.find({ accountno: senderAccount.saving_number });
         const senderBalance = allDeposits.reduce((sum, r) => sum + Number(r.deposit_amount), 0);
@@ -774,7 +765,7 @@ AppRouter.delete('/delete-secondary-upi', fetchProfileConsumer, async (req, res)
 AppRouter.get('/get-all-active-upi', fetchProfileConsumer, async (req, res) => {
     try {
         const active_upi_data = req.cprofile.membership_no;
-        const get_active_upi_q = await SavingModel.find({ membership_id: active_upi_data, isUpiActive: true });
+        const get_active_upi_q = await SavingModel.find({ membership_id: active_upi_data, isUpiActive: true }).select("-upiPin");
 
         if (get_active_upi_q.length === 0) {
             return res.status(404).json({
@@ -795,7 +786,7 @@ AppRouter.get('/get-all-inactive-upi', fetchProfileConsumer, async (req, res) =>
 
         //fetch all inactive users saving accvount details thats upi is not created 
 
-        const get_inactive_upi = await SavingModel.find({ membership_id: getConsumer_data_inactive, isUpiActive: !true })
+        const get_inactive_upi = await SavingModel.find({ membership_id: getConsumer_data_inactive, isUpiActive: !true }).select("-upiPin")
 
         if (get_inactive_upi.length === 0) {
             return res.status(404).json({
@@ -830,7 +821,7 @@ AppRouter.post('/upi-transfer', fetchProfileConsumer, async (req, res) => {
         const senderAccount = await SavingModel.findOne({
             upiIds: { $in: [senderUpiId] },
             membership_id: sender.membership_no
-        });
+        }).select('+upiPin');
 
         if (!senderAccount) {
             return res.status(404).json({ msg: "Sender UPI ID not found !" });
@@ -840,9 +831,7 @@ AppRouter.post('/upi-transfer', fetchProfileConsumer, async (req, res) => {
             return res.status(400).json({ msg: "Sender UPI is not active !" });
         }
 
-        if (senderAccount.upiPin !== upiPin) {
-            return res.status(401).json({ msg: "Invalid UPI PIN !" });
-        }
+        if (!await verifyPin(senderAccount, upiPin, res)) return;
 
         // ==========================
         // 2. Sender Balance Check
@@ -979,7 +968,7 @@ AppRouter.get('/get-primary-upi/:accountNumber', fetchProfileConsumer, async (re
         const account = await SavingModel.findOne({
             saving_number: parseInt(accountNumber),
             membership_id: consumer.membership_no
-        });
+        }).select('+upiPin');
 
         if (!account) {
             return res.status(404).json({ msg: "Account not found !" });
@@ -1000,43 +989,41 @@ AppRouter.get('/get-primary-upi/:accountNumber', fetchProfileConsumer, async (re
 });
 
 
-//15. Get UPI PIN by Account Number
-AppRouter.get('/get-upi-pin', fetchProfileConsumer, async (req, res) => {
+AppRouter.put('/change-mpin', fetchProfileConsumer, async (req, res) => {
     try {
-        const consumer = req.cprofile;
-        if (!consumer) return res.status(401).json({ msg: "Unauthorized access" });
-
-        const { accountNumber } = req.query;
-
-        if (!accountNumber) {
-            return res.status(400).json({ msg: "Account number is required in query param !" });
+        const { accountNumber, oldPin, newPin, confirmPin } = req.body || {};
+        if (!Number.isSafeInteger(accountNumber) || accountNumber <= 0) {
+            return res.status(400).json({ msg: 'Select a valid account.' });
         }
-
-        const account = await SavingModel.findOne({
-            saving_number: parseInt(accountNumber),
-            membership_id: consumer.membership_no
-        });
-
-        if (!account) {
-            return res.status(404).json({ msg: "Account not found !" });
+        if (!isPin(oldPin) || !isPin(newPin) || newPin !== confirmPin) {
+            return res.status(400).json({ msg: 'Enter four-digit PINs and confirm the new PIN.' });
         }
-
-        if (!account.isUpiActive) {
-            return res.status(400).json({ msg: "UPI is not active for this account !" });
+        if (oldPin === newPin) {
+            return res.status(400).json({ msg: 'Choose a different MPIN.' });
         }
+        const filter = {
+            saving_number: accountNumber,
+            membership_id: req.cprofile.membership_no,
+            isUpiActive: true
+        };
+        const account = await SavingModel.findOne(filter).select('+upiPin');
+        if (!account?.upiPin) {
+            return res.status(404).json({ msg: 'Active account with MPIN not found.' });
+        }
+        if (!await verifyPin(account, oldPin, res, 400)) return;
 
-        return res.status(200).json({
-            accountNumber: account.saving_number,
-            accountHolder: account.account_holder,
-            upiPin: account.upiPin || null
-        });
-
-    } catch (error) {
-        console.error(`Error from getting UPI PIN: ${error}`);
-        return res.status(500).json({ msg: "Server Error", error: error.message });
+        const result = await SavingModel.updateOne(
+            { ...filter, _id: account._id, upiPin: account.upiPin },
+            { $set: { upiPin: await bcryptjs.hash(newPin, 10) } }
+        );
+        if (!result.modifiedCount) {
+            return res.status(409).json({ msg: 'Account changed. Please try again.' });
+        }
+        return res.status(200).json({ msg: 'MPIN changed successfully.' });
+    } catch {
+        return res.status(500).json({ msg: 'Could not change MPIN.' });
     }
 });
-
 
 //16. Recent 12 Transactions
 AppRouter.get('/recent-txn', fetchProfileConsumer, async (req, res) => {

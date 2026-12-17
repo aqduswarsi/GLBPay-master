@@ -120,7 +120,8 @@ const SavingSchema = new mongoose.Schema({
         default: []
     },
     upiPin: {
-        type: String,    // Hashed 4-digit PIN
+        type: String,
+        select: false,
         default: null
     },
     isUpiActive: {
