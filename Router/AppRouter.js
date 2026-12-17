@@ -698,7 +698,7 @@ AppRouter.get('/get-all-active-upi', fetchProfileConsumer, async (req, res) => {
         }
 
         return res.status(200).json({ msg: "Data fetched duccessfully !", glbTransfers: true,
-            externalTransfers: payouts.configured(), paymentId: new (require('mongoose').Types.ObjectId)(), data: get_active_upi_q });
+            externalTransfers: payouts.configured(), localDebit: !payouts.configured(), paymentId: new (require('mongoose').Types.ObjectId)(), data: get_active_upi_q });
     } catch (error) {
         console.error(`Error from fetching the upi ids and error is the ${error}`)
     }
@@ -819,6 +819,13 @@ AppRouter.get('/recent-txn', fetchProfileConsumer, async (req, res) => {
             const isCredit = t.deposit_amount > 0;
             const amount = Math.abs(Number(t.deposit_amount));
             
+            if (!isCredit && t.deposit_by?.startsWith('GLB debit only (UPI not sent): ')) {
+                return {
+                    id: t._id, date: t.createdAt, account: t.accountno,
+                    name: 'GLB debit only', amount, type: 'DEBIT',
+                    desc: t.deposit_by, transactionType: 'Debited'
+                };
+            }
             let otherPartyName = '';
             
             if (isCredit) {
@@ -886,6 +893,13 @@ AppRouter.get('/all-txn', fetchProfileConsumer, async (req, res) => {
             const isCredit = t.deposit_amount > 0;
             const amount = Math.abs(Number(t.deposit_amount));
             
+            if (!isCredit && t.deposit_by?.startsWith('GLB debit only (UPI not sent): ')) {
+                return {
+                    id: t._id, date: t.createdAt, account: t.accountno,
+                    name: 'GLB debit only', amount, type: 'DEBIT',
+                    desc: t.deposit_by, transactionType: 'Debited'
+                };
+            }
             let otherPartyName = '';
             
             if (isCredit) {

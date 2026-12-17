@@ -8,10 +8,15 @@ The transfer amount is the user's authorized amount, even when more is available
 ## External payouts
 
 The website only displays transactions. It supplies no payout processor.
-By default, the app offers a separate UPI app for external QR codes. That
-app chooses the funding account. Opening it never debits GLB.
+Without a configured provider, /get-all-active-upi returns localDebit=true.
+After explicit consent and PIN verification the app submits localDebit=true
+with paymentId. The order and one negative NA-branch entry commit together.
+The order is debited, debitStatus is posted and to.status is not_sent.
+This is a final GLB ledger debit. No recipient payment is initiated, even
+if a provider is configured later. Reusing paymentId returns the same receipt.
+The provider protocol below applies only to provider-backed orders.
 
-To enable GLB funding, connect an authorized GLB-funded payout service that
+To enable delivery to external recipients, connect an authorized GLB-funded payout service that
 implements the contract below. Configure GLB_PAYOUT_URL (HTTPS collection URL
 without query or fragment) and GLB_PAYOUT_TOKEN in backend secrets only.
 Do not point these at a generic UPI intent or an unverified third party.

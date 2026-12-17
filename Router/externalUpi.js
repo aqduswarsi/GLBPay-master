@@ -2,8 +2,7 @@ const mongoose = require('mongoose');
 const Entry = require('../Models/RenuwalSaving');
 const Saving = require('../Models/SavingModel');
 
-// Persist the reservation before contacting the payout service. Only settled
-// payments appear in the savings ledger and the admin NA-branch report.
+// A local debit is final in GLB only. It must never enter payout reconciliation.
 const Payout = mongoose.model('GlbUpiPayout', new mongoose.Schema({
     ledgerId: { type: mongoose.Schema.Types.ObjectId, default: () => new mongoose.Types.ObjectId() },
     account: Number, from: String, to: String, paise: Number,
@@ -19,6 +18,17 @@ function configured() {
 async function heldPaise(account, session) {
     const holds = await Payout.find({ account, status: 'pending' }).session(session || null);
     return holds.reduce((sum, item) => sum + item.paise, 0);
+}
+
+async function postDebit(order, session) {
+    const description = order.status === 'debited'
+        ? 'GLB debit only (UPI not sent): ' + order.to
+        : 'UPI to ' + order.to + ' (From: ' + order.from + ')';
+    await Entry.create([{
+        _id: order.ledgerId, accountno: order.account, holdername: order.holder,
+        phone: order.phone, branch: 'NA', deposit_amount: -order.paise / 100,
+        deposit_by: description
+    }], { session });
 }
 
 async function settle(order) {
@@ -47,13 +57,7 @@ async function settle(order) {
             const updated = await Payout.findOneAndUpdate({ _id: order._id, status: 'pending' },
                 { $set: { status: result.status, reference: result.reference } }, { session, returnDocument: 'after' });
             if (!updated) return Payout.findById(order._id).session(session);
-            if (result.status === 'completed') {
-                await Entry.create([{
-                    _id: order.ledgerId, accountno: order.account, holdername: order.holder,
-                    phone: order.phone, branch: 'NA', deposit_amount: -order.paise / 100,
-                    deposit_by: 'UPI to ' + order.to + ' (From: ' + order.from + ')'
-                }], { session });
-            }
+            if (result.status === 'completed') await postDebit(updated, session);
             return updated;
         }, { writeConcern: { w: 'majority' } });
     } catch {
@@ -71,13 +75,15 @@ async function reconcile() {
 
 function respond(res, order) {
     if (order.status === 'failed') return res.status(422).json({ msg: 'UPI payout failed. No debit made.' });
-    if (order.status !== 'completed') return res.status(202).json({
+    const local = order.status === 'debited';
+    if (!local && order.status !== 'completed') return res.status(202).json({
         msg: 'Payment pending. Funds reserved. Do not pay again.', paymentId: order._id
     });
-    return res.status(200).json({ msg: 'Payment Success', transaction: {
+    return res.status(200).json({ msg: local ? 'GLB Debit Successful' : 'Payment Success', transaction: {
+        ...(local && { debitStatus: 'posted', remainingBalance: (Math.round(order.initialBalance * 100) - order.paise) / 100 }),
         transactionId: order.ledgerId, paymentId: order._id, externalReference: order.reference,
         from: { account: order.account, upiId: order.from },
-        to: { upiId: order.to, name: order.to, status: 'completed' },
+        to: { upiId: order.to, name: order.to, status: local ? 'not_sent' : 'completed' },
         amount: order.paise / 100, timestamp: order.updatedAt, initialBalance: order.initialBalance
     } });
 }
@@ -94,4 +100,4 @@ async function status(req, res) {
     return respond(res, order);
 }
 
-module.exports = { Payout, configured, heldPaise, settle, reconcile, respond, status };
+module.exports = { Payout, configured, heldPaise, postDebit, settle, reconcile, respond, status };

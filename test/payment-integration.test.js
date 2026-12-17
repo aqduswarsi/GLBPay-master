@@ -89,4 +89,41 @@ test('combined balances, atomic transfers, external settlement and website repor
     assert.equal((await balance(1)).held, 0);
     assert.equal((await balance(1)).balance, 15);
     assert.equal((await list()).length, 1);
+
+    // Fresh account with both opening and renewal deposits, no payout service.
+    delete process.env.GLB_PAYOUT_TOKEN;
+    await Saving.collection.insertOne({ ...base, membership_id: 3, saving_number: 333,
+        account_holder: 'Test', initital_d: '50.20', upiIds: ['c@glbpay'] });
+    await Entry.create({ accountno: 333, holdername: 'Test', phone: '123', branch: 'Main',
+        deposit_amount: 20.15, deposit_by: 'ONLINE' });
+    const config = (await route(app, '/get-all-active-upi', {}, 3)).data;
+    assert.equal(config.localDebit, true);
+    const local = overrides => route(app, '/upi-transfer', { senderUpiId: 'c@glbpay',
+        receiverUpiId: '9452919272@axl', paymentId: String(config.paymentId),
+        amount: 70.35, upiPin: '1234', localDebit: true, ...overrides }, 3);
+    assert.equal((await local({ localDebit: false })).code, 400);
+    assert.equal((await local({ upiPin: '9999' })).code, 401);
+    assert.equal((await local({ amount: 70.36 })).code, 400);
+    assert.equal((await balance(3)).balance, 70.35);
+    const [first, retry] = await Promise.all([local(), local()]);
+    assert.equal(first.code, 200);
+    assert.equal(retry.code, 200);
+    const tx = first.data.transaction;
+    assert.equal(String(tx.transactionId), String(retry.data.transaction.transactionId));
+    assert.equal(tx.to.status, 'not_sent');
+    assert.equal(tx.debitStatus, 'posted');
+    assert.equal(tx.remainingBalance, 0);
+    assert.equal((await balance(3)).balance, 0);
+    assert.equal((await balance(3)).held, 0);
+    assert.equal((await local({ amount: 1 })).code, 400);
+    const debits = (await list()).filter(row => row.account === 333);
+    assert.equal(debits.length, 1);
+    assert.equal(debits[0].branch, 'NA');
+    assert.equal(debits[0].amount, -70.35);
+    assert.equal(debits[0].type, 'DEBIT');
+    assert.match(debits[0].description, /UPI not sent.*9452919272@axl/);
+    assert.equal(await Entry.countDocuments({ accountno: 9452919272 }), 0);
+    process.env.GLB_PAYOUT_TOKEN = 'test';
+    assert.equal((await local()).data.transaction.to.status, 'not_sent');
+    assert.equal((await balance(3)).balance, 0);
 });

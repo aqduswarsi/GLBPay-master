@@ -53,9 +53,6 @@ function transfer(bank) {
             const source = { ...accountFilter(from, bank), membership_id: sender.membership_no, isUpiActive: true };
             const external = !bank && typeof to === 'string' && !/@glbpay$/i.test(to);
             if (external && !/^[a-z0-9._-]+@[a-z0-9.-]+$/i.test(to)) throw new Rejected('Invalid UPI ID.');
-            if (external && !payouts.configured()) {
-                return res.status(503).json({ msg: 'External payout service unavailable. No debit made.' });
-            }
             if (external && (typeof body.paymentId !== 'string' || !/^[a-f0-9]{24}$/.test(body.paymentId))) {
                 throw new Rejected('Refresh the payment screen to start a new transfer.');
             }
@@ -89,11 +86,18 @@ function transfer(bank) {
                 }
 
                 if (external) {
+                    // Never silently change a payout into a local debit, or vice versa.
+                    const local = !payouts.configured();
+                    if (local !== (body.localDebit === true)) {
+                        throw new Rejected('Payment mode changed. Reopen the payment screen and confirm again.');
+                    }
                     const [order] = await payouts.Payout.create([{
                         _id: body.paymentId, account: debit.saving_number, from, to, paise: paise(amount),
                         holder: debit.account_holder, phone: debit.phone, initialBalance: before / 100,
-                        nextCheck: new Date(Date.now() + 60000)
+                        status: local ? 'debited' : 'pending',
+                        nextCheck: local ? null : new Date(Date.now() + 60000)
                     }], { session });
+                    if (local) await payouts.postDebit(order, session);
                     return order;
                 }
                 const matches = await Saving.find(target).session(session).limit(2);

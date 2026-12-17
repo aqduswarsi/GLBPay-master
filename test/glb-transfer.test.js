@@ -69,7 +69,7 @@ test('GLB bank and UPI transfers require both ledger entries in one transaction'
     }
     assert.equal((await call({ amount: 19.71 })).code, 400);
     assert.equal((await call({ upiPin: '9876' })).code, 401);
-    assert.equal((await call({ receiverUpiId: 'other@bank' })).code, 503);
+    assert.equal((await call({ receiverUpiId: 'other@bank' })).code, 400);
     assert.equal((await call({ receiverUpiId: 'a@glbpay' })).code, 400);
     assert.equal((await call({ receiverUpiId: 'missing@glbpay' })).code, 400);
     assert.equal((await call({ destination: undefined }, true)).code, 400);
