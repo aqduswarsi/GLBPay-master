@@ -1,0 +1,97 @@
+const mongoose = require('mongoose');
+const Entry = require('../Models/RenuwalSaving');
+const Saving = require('../Models/SavingModel');
+
+// Persist the reservation before contacting the payout service. Only settled
+// payments appear in the savings ledger and the admin NA-branch report.
+const Payout = mongoose.model('GlbUpiPayout', new mongoose.Schema({
+    ledgerId: { type: mongoose.Schema.Types.ObjectId, default: () => new mongoose.Types.ObjectId() },
+    account: Number, from: String, to: String, paise: Number,
+    holder: String, phone: String, initialBalance: Number,
+    status: { type: String, default: 'pending' }, reference: String,
+    nextCheck: Date
+}, { timestamps: true }).index({ status: 1, account: 1 }));
+
+function configured() {
+    return Boolean(process.env.GLB_PAYOUT_TOKEN && /^https:\/\//.test(process.env.GLB_PAYOUT_URL || ''));
+}
+
+async function heldPaise(account, session) {
+    const holds = await Payout.find({ account, status: 'pending' }).session(session || null);
+    return holds.reduce((sum, item) => sum + item.paise, 0);
+}
+
+async function settle(order) {
+    if (order.status !== 'pending' || !configured()) return order;
+    const id = String(order.ledgerId);
+    const payload = { id, currency: 'INR', amountPaise: order.paise, recipient: order.to };
+    // The server-side GLB payout bridge must guarantee idempotent PUT by ID.
+    // Never use a client intent result or a client-supplied settlement status.
+    try {
+        const response = await fetch(process.env.GLB_PAYOUT_URL.replace(/\/$/, '') + '/' + id, {
+            method: 'PUT', redirect: 'error', signal: AbortSignal.timeout(10000),
+            headers: { Authorization: 'Bearer ' + process.env.GLB_PAYOUT_TOKEN, 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        if (response.status !== 200) return order;
+        const result = await response.json();
+        if (Object.keys(payload).some(key => result[key] !== payload[key]) ||
+            !['completed', 'failed'].includes(result.status) ||
+            typeof result.reference !== 'string' || !result.reference.trim()) return order;
+
+        return await Saving.db.transaction(async session => {
+            // Serialize release of the hold and posting with other spends.
+            const account = await Saving.findOneAndUpdate({ saving_number: order.account },
+                { $inc: { __v: 1 } }, { session });
+            if (!account) throw new Error('Missing payout account');
+            const updated = await Payout.findOneAndUpdate({ _id: order._id, status: 'pending' },
+                { $set: { status: result.status, reference: result.reference } }, { session, returnDocument: 'after' });
+            if (!updated) return Payout.findById(order._id).session(session);
+            if (result.status === 'completed') {
+                await Entry.create([{
+                    _id: order.ledgerId, accountno: order.account, holdername: order.holder,
+                    phone: order.phone, branch: 'NA', deposit_amount: -order.paise / 100,
+                    deposit_by: 'UPI to ' + order.to + ' (From: ' + order.from + ')'
+                }], { session });
+            }
+            return updated;
+        }, { writeConcern: { w: 'majority' } });
+    } catch {
+        // A timeout or uncertain commit is not proof of failure. Keep the hold.
+        return order;
+    }
+}
+
+async function reconcile() {
+    if (!configured()) return;
+    const order = await Payout.findOneAndUpdate({ status: 'pending', nextCheck: { $lte: new Date() } },
+        { $set: { nextCheck: new Date(Date.now() + 60000) } }, { sort: { nextCheck: 1 }, returnDocument: 'after' });
+    if (order) await settle(order);
+}
+
+function respond(res, order) {
+    if (order.status === 'failed') return res.status(422).json({ msg: 'UPI payout failed. No debit made.' });
+    if (order.status !== 'completed') return res.status(202).json({
+        msg: 'Payment pending. Funds reserved. Do not pay again.', paymentId: order._id
+    });
+    return res.status(200).json({ msg: 'Payment Success', transaction: {
+        transactionId: order.ledgerId, paymentId: order._id, externalReference: order.reference,
+        from: { account: order.account, upiId: order.from },
+        to: { upiId: order.to, name: order.to, status: 'completed' },
+        amount: order.paise / 100, timestamp: order.updatedAt, initialBalance: order.initialBalance
+    } });
+}
+
+async function status(req, res) {
+    if (!req.cprofile?.membership_no) return res.status(401).json({ msg: 'Unauthorized' });
+    const id = req.params.paymentId;
+    const missing = () => res.status(404).json({ msg: 'Payment not found' });
+    if (!/^[a-f0-9]{24}$/.test(id)) return missing();
+    const order = await Payout.findById(id);
+    if (!order || !await Saving.exists({ saving_number: order.account, membership_id: req.cprofile.membership_no })) {
+        return missing();
+    }
+    return respond(res, order);
+}
+
+module.exports = { Payout, configured, heldPaise, settle, reconcile, respond, status };

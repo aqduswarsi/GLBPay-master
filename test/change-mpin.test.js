@@ -12,6 +12,7 @@ test('authenticated MPIN change and subsequent balance checks', async t => {
     const token = jwt.sign({ email: user.email }, process.env.SECRET_KEY);
     const account = { _id: 'test', membership_id: 1, saving_number: 77, isUpiActive: true, upiPin: '1234' };
     t.mock.method(Consumer, 'findOne', () => ({ select: () => user }));
+    t.mock.method(require('../Router/externalUpi'), 'heldPaise', async () => 0);
     t.mock.method(Renewal, 'find', () => []);
     t.mock.method(Saving, 'findOne', filter => ({
         select(fields) {

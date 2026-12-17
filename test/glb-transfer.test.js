@@ -14,6 +14,8 @@ test('GLB bank and UPI transfers require both ledger entries in one transaction'
     const sender = { _id: 'A', membership_id: 1, saving_number: 111, account_holder: 'Alice',
         upiIds: ['a@glbpay'], initital_d: '100', minimum_d: '10', upiPin: '1234', isUpiActive: true };
     const recipient = { saving_number: 222, account_holder: 'Bob', upiIds: ['b@glbpay'], isUpiActive: true };
+    t.mock.method(require('../Router/externalUpi'), 'heldPaise', async () => 0);
+    t.mock.method(require('../Router/externalUpi'), 'configured', () => false);
     const session = {};
     const ledger = [];
     let failCredit = false;
@@ -67,7 +69,7 @@ test('GLB bank and UPI transfers require both ledger entries in one transaction'
     }
     assert.equal((await call({ amount: 19.71 })).code, 400);
     assert.equal((await call({ upiPin: '9876' })).code, 401);
-    assert.equal((await call({ receiverUpiId: 'other@bank' })).code, 400);
+    assert.equal((await call({ receiverUpiId: 'other@bank' })).code, 503);
     assert.equal((await call({ receiverUpiId: 'a@glbpay' })).code, 400);
     assert.equal((await call({ receiverUpiId: 'missing@glbpay' })).code, 400);
     assert.equal((await call({ destination: undefined }, true)).code, 400);

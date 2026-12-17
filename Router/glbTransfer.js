@@ -1,3 +1,4 @@
+const payouts = require('./externalUpi');
 const Saving = require('../Models/SavingModel');
 const Entry = require('../Models/RenuwalSaving');
 const { verifyPin } = require('./verifyPin');
@@ -28,7 +29,7 @@ function accountFilter(value, bank) {
         return { saving_number: Number(value) };
     }
     if (typeof value !== 'string' || !/^[a-z0-9._-]+@glbpay$/i.test(value)) {
-        throw new Rejected('Only GLB Pay transfers are supported. No money was sent.');
+        throw new Rejected('Invalid GLB UPI ID.');
     }
     return { upiIds: value.toLowerCase() };
 }
@@ -50,7 +51,15 @@ function transfer(bank) {
                 throw new Rejected('Enter a valid amount with up to two decimal places.');
             }
             const source = { ...accountFilter(from, bank), membership_id: sender.membership_no, isUpiActive: true };
-            const target = accountFilter(to, bank);
+            const external = !bank && typeof to === 'string' && !/@glbpay$/i.test(to);
+            if (external && !/^[a-z0-9._-]+@[a-z0-9.-]+$/i.test(to)) throw new Rejected('Invalid UPI ID.');
+            if (external && !payouts.configured()) {
+                return res.status(503).json({ msg: 'External payout service unavailable. No debit made.' });
+            }
+            if (external && (typeof body.paymentId !== 'string' || !/^[a-f0-9]{24}$/.test(body.paymentId))) {
+                throw new Rejected('Refresh the payment screen to start a new transfer.');
+            }
+            const target = external ? null : accountFilter(to, bank);
             const sources = await Saving.find(source).limit(2).select('+upiPin');
             if (sources.length !== 1) throw new Rejected('Select a unique active GLB account.');
             const account = sources[0];
@@ -61,21 +70,38 @@ function transfer(bank) {
                 // retries the entire transaction against a fresh balance.
                 const debit = await Saving.findOneAndUpdate(
                     { ...source, _id: account._id, upiPin: account.upiPin },
-                    { $inc: { __v: 1 } }, { session, new: true }
+                    { $inc: { __v: 1 } }, { session, returnDocument: 'after' }
                 );
                 if (!debit) throw new Rejected('Sender account changed. Check your details.');
+                if (external) {
+                    const existing = await payouts.Payout.findById(body.paymentId).session(session);
+                    if (existing) {
+                        if (existing.account !== debit.saving_number || existing.from !== from ||
+                            existing.to !== to || existing.paise !== paise(amount)) throw new Rejected('Payment ID already used.');
+                        return existing;
+                    }
+                }
+                const entries = await Entry.find({ accountno: debit.saving_number }).session(session);
+                const before = balancePaise(debit, entries);
+                const held = await payouts.heldPaise(debit.saving_number, session);
+                if (before - held - paise(amount) < Math.max(0, paise(debit.minimum_d ?? 0))) {
+                    throw new Rejected('Insufficient available balance.');
+                }
+
+                if (external) {
+                    const [order] = await payouts.Payout.create([{
+                        _id: body.paymentId, account: debit.saving_number, from, to, paise: paise(amount),
+                        holder: debit.account_holder, phone: debit.phone, initialBalance: before / 100,
+                        nextCheck: new Date(Date.now() + 60000)
+                    }], { session });
+                    return order;
+                }
                 const matches = await Saving.find(target).session(session).limit(2);
                 if (matches.length !== 1 || !matches[0].isUpiActive) {
                     throw new Rejected('No unique active GLB recipient found. No money was sent.');
                 }
                 const credit = matches[0];
                 if (debit.saving_number === credit.saving_number) throw new Rejected('Cannot pay the same account.');
-                const entries = await Entry.find({ accountno: debit.saving_number }).session(session);
-                const before = balancePaise(debit, entries);
-                if (before - paise(amount) < Math.max(0, paise(debit.minimum_d ?? 0))) {
-                    throw new Rejected('Insufficient available balance.');
-                }
-
                 function entry(owner, value, description) {
                     return {
                         accountno: owner.saving_number, holdername: owner.account_holder,
@@ -99,9 +125,10 @@ function transfer(bank) {
                     to: { ...(bank ? { account: credit.saving_number } : { upiId: to }),
                         name: credit.account_holder, status: 'completed' },
                     amount, note: note || 'N/A', timestamp: new Date().toISOString(),
-                    transactionId: sent._id, creditId: received._id, initialBalance: before / 100
+                    transactionId: sent._id, creditId: received._id, initialBalance: before / 100, remainingBalance: (before - paise(amount)) / 100
                 };
             }, { readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' } });
+            if (external) return payouts.respond(res, await payouts.settle(transaction));
             return res.status(200).json({ msg: 'Payment Success', transaction });
         } catch (error) {
             if (error instanceof Rejected) return res.status(400).json({ msg: error.message });

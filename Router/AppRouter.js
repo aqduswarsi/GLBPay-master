@@ -1,3 +1,4 @@
+const payouts = require('./externalUpi');
 const { balancePaise, transfer } = require('./glbTransfer');
 const { isPin, verifyPin } = require('./verifyPin');
 const verifyConsumerPassword = require('./verifyConsumerPassword');
@@ -61,7 +62,9 @@ AppRouter.post('/account-balance', fetchProfileConsumer, async (req, res) => {
                 branch: account.branch,
                 phone: account.phone,
                 upiIds: account.upiIds || [],
-                balance: total_deposited
+                balance: total_deposited,
+                held: (await payouts.heldPaise(account.saving_number)) / 100,
+                minimum: Number(account.minimum_d) || 0
             }
         });
 
@@ -694,7 +697,8 @@ AppRouter.get('/get-all-active-upi', fetchProfileConsumer, async (req, res) => {
             });
         }
 
-        return res.status(200).json({ msg: "Data fetched duccessfully !", glbTransfers: true, data: get_active_upi_q });
+        return res.status(200).json({ msg: "Data fetched duccessfully !", glbTransfers: true,
+            externalTransfers: payouts.configured(), paymentId: new (require('mongoose').Types.ObjectId)(), data: get_active_upi_q });
     } catch (error) {
         console.error(`Error from fetching the upi ids and error is the ${error}`)
     }
@@ -722,6 +726,7 @@ AppRouter.get('/get-all-inactive-upi', fetchProfileConsumer, async (req, res) =>
 })
 
 //upi transfer api
+AppRouter.get('/upi-transfer/:paymentId', fetchProfileConsumer, payouts.status);
 AppRouter.post('/upi-transfer', fetchProfileConsumer, transfer(false));
 
 // 14. Get UPI ID by Account Number
