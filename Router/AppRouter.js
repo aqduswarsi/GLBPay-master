@@ -10,6 +10,8 @@ const SavingModel = require('../Models/SavingModel');
 const newRenuwalSavingModel = require('../Models/RenuwalSaving');
 const LinkBankModel = require('../Models/LinkBankModel');
 
+AppRouter.post('/cards', fetchProfileConsumer, require('./virtualCards').listCards);
+
 // 1. Consumer Profile
 AppRouter.get('/consumer-profile', fetchProfileConsumer, async (req, res) => {
     try {
