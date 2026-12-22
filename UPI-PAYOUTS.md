@@ -7,14 +7,15 @@ The transfer amount is the user's authorized amount, even when more is available
 
 ## Manual external UPI requests
 
-Set GLB_PAYMENT_ADMIN_ID in the backend environment to the MongoDB _id of the
-designated existing admin. With no valid ID, new external payments are disabled.
+A single existing admin is recognised automatically. New public registrations
+are excluded. For multiple existing admins, set GLB_PAYMENT_ADMIN_ID to the
+designated admin's MongoDB _id. Invalid or ambiguous assignments fail closed.
 Deploy the server, website and mobile app together. Sign out and back in to get
 an admin token with the account ID and role. Open Payment Requests and interact
 with the dashboard once to enable browser audio. Keep one payment operator
 and one active dashboard to avoid sending a bank payment twice.
 
-After PIN verification a manualSettlement request reserves funds for 60 seconds.
+After PIN verification POST /api/app/upi-request reserves funds for 60 seconds.
 The app polls GET /api/app/upi-transfer/{paymentId}. The operator checks the
 recipient and amount in their own bank app and transfers the funds independently.
 Approve only after confirming success. Reject only if unpaid. No UTR is collected.

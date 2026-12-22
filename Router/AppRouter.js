@@ -700,7 +700,7 @@ AppRouter.get('/get-all-active-upi', fetchProfileConsumer, async (req, res) => {
         }
 
         return res.status(200).json({ msg: "Data fetched duccessfully !", glbTransfers: true,
-            manualSettlement: payouts.manualEnabled(), paymentId: new (require('mongoose').Types.ObjectId)(), data: get_active_upi_q });
+            manualSettlement: true, paymentId: new (require('mongoose').Types.ObjectId)(), data: get_active_upi_q });
     } catch (error) {
         console.error(`Error from fetching the upi ids and error is the ${error}`)
     }
@@ -730,6 +730,13 @@ AppRouter.get('/get-all-inactive-upi', fetchProfileConsumer, async (req, res) =>
 //upi transfer api
 AppRouter.get('/upi-transfer/:paymentId', fetchProfileConsumer, payouts.status);
 AppRouter.post('/upi-transfer', fetchProfileConsumer, transfer(false));
+// A new mobile build must never accidentally submit to a legacy auto-payout server.
+AppRouter.post('/upi-request', fetchProfileConsumer, (req, res, next) => {
+    if (typeof req.body?.receiverUpiId !== 'string' || /@glbpay$/i.test(req.body.receiverUpiId)) {
+        return res.status(400).json({ msg: 'Expected an external UPI ID.' });
+    }
+    next();
+}, transfer(false));
 
 // 14. Get UPI ID by Account Number
 AppRouter.get('/get-primary-upi/:accountNumber', fetchProfileConsumer, async (req, res) => {

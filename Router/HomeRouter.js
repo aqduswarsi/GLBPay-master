@@ -45,7 +45,7 @@ HomeRouter.post('/create-admin', async (req, res) => {
 
         const newPass = await bcryptjs.hash(password, sartRound);
 
-        const newAdmin = new AdminModel({ username, password: newPass });
+        const newAdmin = new AdminModel({ username, password: newPass, publicRegistration: true });
         await newAdmin.save();
         return res.status(201).json({ msg: "Admin added successfully !" });
     } catch (error) {

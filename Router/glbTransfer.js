@@ -86,11 +86,11 @@ function transfer(bank) {
                 }
 
                 if (external) {
-                    if (!payouts.manualEnabled()) {
+                    if (!await payouts.paymentOperator()) {
                         throw new Rejected('External payments are temporarily unavailable. No money was deducted.');
                     }
                     if (body.manualSettlement !== true || body.localDebit) {
-                        throw new Rejected('Refresh the app to use the current payment flow.');
+                        throw new Rejected('Update GLB Pay to continue. No money was deducted.');
                     }
                     const [order] = await payouts.Payout.create([{
                         _id: body.paymentId, account: debit.saving_number, from, to, paise: paise(amount),

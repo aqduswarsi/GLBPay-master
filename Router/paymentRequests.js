@@ -1,15 +1,12 @@
 const router = require('express').Router();
 const jwt = require('jsonwebtoken');
-const Admin = require('../Models/AdminModel');
 const Saving = require('../Models/SavingModel');
-const { Payout, postDebit, expireReviews, manualEnabled } = require('./externalUpi');
+const { Payout, postDebit, expireReviews, paymentOperator } = require('./externalUpi');
 
 // Only the designated operator may pay manually. Public admin registration
 // must not grant access to payment decisions.
 async function authorize(req, res, next) {
     res.set('Cache-Control', 'no-store');
-    const id = process.env.GLB_PAYMENT_ADMIN_ID;
-    if (!manualEnabled()) return res.sendStatus(503);
     let claims;
     try {
         const token = /^Bearer (\S+)$/.exec(req.get('authorization') || '')?.[1];
@@ -17,9 +14,12 @@ async function authorize(req, res, next) {
     } catch {
         return res.sendStatus(401);
     }
-    if (claims.role !== 'admin' || claims.sub !== id || typeof claims.username !== 'string' ||
-        !await Admin.exists({ _id: id, username: claims.username })) return res.sendStatus(403);
-    req.operator = id;
+    if (claims.role !== 'admin' || typeof claims.sub !== 'string' ||
+        typeof claims.username !== 'string') return res.sendStatus(403);
+    const operator = await paymentOperator();
+    if (!operator) return res.sendStatus(503);
+    if (claims.sub !== String(operator._id) || claims.username !== operator.username) return res.sendStatus(403);
+    req.operator = claims.sub;
     next();
 }
 

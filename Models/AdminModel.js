@@ -1,6 +1,8 @@
 const mongoose = require('mongoose');
 
 const adminModel = new mongoose.Schema({
+    // A public registration must never automatically acquire payment authority.
+    publicRegistration: Boolean,
     username: {
         type: String,
         require: true

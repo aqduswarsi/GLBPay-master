@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const Entry = require('../Models/RenuwalSaving');
 const Saving = require('../Models/SavingModel');
+const Admin = require('../Models/AdminModel');
 
 // A local debit is final in GLB only. It must never enter payout reconciliation.
 const Payout = mongoose.model('GlbUpiPayout', new mongoose.Schema({
@@ -12,8 +13,14 @@ const Payout = mongoose.model('GlbUpiPayout', new mongoose.Schema({
     member: Number, sourceId: mongoose.Schema.Types.ObjectId, qrName: String
 }, { timestamps: true }).index({ status: 1, account: 1 }).index({ status: 1, expiresAt: 1 }));
 
-function manualEnabled() {
-    return /^[a-f0-9]{24}$/.test(process.env.GLB_PAYMENT_ADMIN_ID || '');
+// Reuse the existing operator on single-admin installations. Never select an
+// arbitrary admin when multiple accounts exist or a configured ID is invalid.
+async function paymentOperator() {
+    const id = process.env.GLB_PAYMENT_ADMIN_ID?.trim();
+    if (id && !/^[a-f0-9]{24}$/.test(id)) return null;
+    const filter = id ? { _id: id } : { publicRegistration: { $ne: true } };
+    const admins = await Admin.find(filter).select('_id username').limit(2).lean();
+    return admins.length === 1 ? admins[0] : null;
 }
 
 function configured() {
@@ -129,4 +136,4 @@ async function status(req, res) {
     return respond(res, order);
 }
 
-module.exports = { manualEnabled, Payout, configured, heldPaise, postDebit, settle, reconcile, respond, status, expireReviews };
+module.exports = { paymentOperator, Payout, configured, heldPaise, postDebit, settle, reconcile, respond, status, expireReviews };
