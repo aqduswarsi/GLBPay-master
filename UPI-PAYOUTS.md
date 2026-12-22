@@ -5,36 +5,45 @@ The current balance is the opening deposit plus all signed ledger entries.
 Spendable funds exclude the nonnegative minimum and pending GLB payouts.
 The transfer amount is the user's authorized amount, even when more is available.
 
-## External payouts
+## Manual external UPI requests
 
-The website only displays transactions. It supplies no payout processor.
-Without a configured provider, /get-all-active-upi returns localDebit=true.
-After explicit consent and PIN verification the app submits localDebit=true
-with paymentId. The order and one negative NA-branch entry commit together.
-The order is debited, debitStatus is posted and to.status is not_sent.
-This is a final GLB ledger debit. No recipient payment is initiated, even
-if a provider is configured later. Reusing paymentId returns the same receipt.
-The provider protocol below applies only to provider-backed orders.
+Set GLB_PAYMENT_ADMIN_ID in the backend environment to the MongoDB _id of the
+designated existing admin. With no valid ID, new external payments are disabled.
+Deploy the server, website and mobile app together. Sign out and back in to get
+an admin token with the account ID and role. Open Payment Requests and interact
+with the dashboard once to enable browser audio. Keep one payment operator
+and one active dashboard to avoid sending a bank payment twice.
 
-To enable delivery to external recipients, connect an authorized GLB-funded payout service that
-implements the contract below. Configure GLB_PAYOUT_URL (HTTPS collection URL
-without query or fragment) and GLB_PAYOUT_TOKEN in backend secrets only.
-Do not point these at a generic UPI intent or an unverified third party.
+After PIN verification a manualSettlement request reserves funds for 60 seconds.
+The app polls GET /api/app/upi-transfer/{paymentId}. The operator checks the
+recipient and amount in their own bank app and transfers the funds independently.
+Approve only after confirming success. Reject only if unpaid. No UTR is collected.
+Approval records a manual attestation and posts one GLB ledger debit in the same
+transaction. It cannot prove recipient credit. These orders never call a provider.
 
-1. The app gets paymentId from /api/app/get-all-active-upi. Include this
-   ID in the external /api/app/upi-transfer body. Reuse it for the same
-   payment. A different ID creates a separate payment.
-2. The server reserves funds and sends an authenticated PUT to
+The server rejects late decisions and releases the hold even if a bank payment
+is in progress. Do not initiate an external transfer near the deadline. If the
+bank result is uncertain or the request expires after payment, compare the bank
+statement and GLB request history before any further action. Never resend blindly.
+Expired requests cannot be approved through this screen.
+
+## Previously submitted provider orders
+
+Retain the existing payout credentials until all legacy pending orders are final.
+The background worker uses only those existing pending orders. New manual
+requests never enter this worker's payout path.
+
+1. The worker sends an authenticated PUT to
    GLB_PAYOUT_URL/{id} with a Bearer token. The id is a server-generated
    ledger reference. The service must fund the recipient from GLB and enforce
    idempotency across concurrent and repeated requests for that id.
-3. The JSON request contains id, currency (INR), amountPaise (integer)
+2. The JSON request contains id, currency (INR), amountPaise (integer)
    and recipient (UPI ID). The response must echo all four unchanged and
    add a nonempty reference string and status. Return HTTP 200 with
    completed only for confirmed payment, or failed for definitive failure.
    Both outcomes must be final. Timeouts, mismatches and other responses
    leave the funds reserved. The worker retries the same PUT after a minute.
-4. The app can check GET /api/app/upi-transfer/{paymentId} with the sender's
+3. The app can check GET /api/app/upi-transfer/{paymentId} with the sender's
    authorization. A 202 means pending, 422 means failed and 200 means paid.
    Monitor pending GlbUpiPayout rows and reconcile prolonged holds with the
    provider using ledgerId. Do not resubmit under a new ID or manually

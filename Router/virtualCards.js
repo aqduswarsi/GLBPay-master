@@ -2,6 +2,8 @@ const { randomInt } = require('node:crypto');
 const VirtualCard = require('../Models/VirtualCard');
 const Saving = require('../Models/SavingModel');
 
+const newDisplayCode = () => String(randomInt(100, 1000));
+
 function newNumber() {
     let number;
     do {
@@ -14,7 +16,7 @@ async function cardFor(account, model = VirtualCard) {
     let card = await model.findById(account._id);
     for (let attempt = 0; !card && attempt < 5; attempt++) {
         try {
-            card = await model.create({ _id: account._id, number: newNumber(), issued: new Date() });
+            card = await model.create({ _id: account._id, number: newNumber(), displayCode: newDisplayCode(), issued: new Date() });
         } catch (error) {
             if (error.code !== 11000) throw error;
             // A concurrent request created this account's card, or the number collided.
@@ -22,12 +24,19 @@ async function cardFor(account, model = VirtualCard) {
         }
     }
     if (!card) throw new Error('Unable to allocate card');
+    if (card.status === 'Active' && card.displayCode == null) {
+        // Only the first request for an older card assigns its code.
+        await model.updateOne({ _id: account._id, displayCode: null },
+            { $set: { displayCode: newDisplayCode() } });
+        card = await model.findById(account._id);
+    }
     const month = String(card.issued.getUTCMonth() + 1).padStart(2, '0');
     return {
         id: String(account._id),
         accountLast4: String(account.saving_number).slice(-4),
         holder: account.account_holder,
         number: card.status === 'Active' ? card.number : null,
+        displayCode: card.status === 'Active' ? card.displayCode : null,
         last4: card.number.slice(-4),
         status: card.status,
         issued: card.issued.toLocaleDateString('en-GB', {

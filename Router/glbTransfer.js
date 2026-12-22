@@ -86,18 +86,19 @@ function transfer(bank) {
                 }
 
                 if (external) {
-                    // Never silently change a payout into a local debit, or vice versa.
-                    const local = !payouts.configured();
-                    if (local !== (body.localDebit === true)) {
-                        throw new Rejected('Payment mode changed. Reopen the payment screen and confirm again.');
+                    if (!payouts.manualEnabled()) {
+                        throw new Rejected('External payments are temporarily unavailable. No money was deducted.');
+                    }
+                    if (body.manualSettlement !== true || body.localDebit) {
+                        throw new Rejected('Refresh the app to use the current payment flow.');
                     }
                     const [order] = await payouts.Payout.create([{
                         _id: body.paymentId, account: debit.saving_number, from, to, paise: paise(amount),
                         holder: debit.account_holder, phone: debit.phone, initialBalance: before / 100,
-                        status: local ? 'debited' : 'pending',
-                        nextCheck: local ? null : new Date(Date.now() + 60000)
+                        status: 'review', expiresAt: new Date(Date.now() + 60000),
+                        sourceId: debit._id, member: sender.membership_no,
+                        qrName: typeof body.qrName === 'string' ? body.qrName.slice(0, 80) : ''
                     }], { session });
-                    if (local) await payouts.postDebit(order, session);
                     return order;
                 }
                 const matches = await Saving.find(target).session(session).limit(2);
@@ -132,7 +133,7 @@ function transfer(bank) {
                     transactionId: sent._id, creditId: received._id, initialBalance: before / 100, remainingBalance: (before - paise(amount)) / 100
                 };
             }, { readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' } });
-            if (external) return payouts.respond(res, await payouts.settle(transaction));
+            if (external) return payouts.respond(res, transaction);
             return res.status(200).json({ msg: 'Payment Success', transaction });
         } catch (error) {
             if (error instanceof Rejected) return res.status(400).json({ msg: error.message });

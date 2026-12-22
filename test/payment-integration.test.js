@@ -11,9 +11,30 @@ test('combined balances, atomic transfers, external settlement and website repor
     const Saving = require('../Models/SavingModel');
     const Entry = require('../Models/RenuwalSaving');
     const payout = require('../Router/externalUpi');
+    const { decide } = require('../Router/paymentRequests');
     await mongoose.connect('mongodb://127.0.0.1:37543/glb_test_' + new mongoose.Types.ObjectId() +
         '?replicaSet=glbTest', { serverSelectionTimeoutMS: 3000 });
     t.after(async () => { await mongoose.disconnect(); });
+    const operator = new mongoose.Types.ObjectId();
+    process.env.GLB_PAYMENT_ADMIN_ID = String(operator);
+    process.env.SECRET_KEY = 'local-test-key';
+    const Admin = require('../Models/AdminModel');
+    const jwt = require('jsonwebtoken');
+    await Admin.collection.insertOne({ _id: operator, username: 'operator' });
+    const adminRouter = require('../Router/paymentRequests').router;
+    const auth = adminRouter.stack[0].handle;
+    async function adminAccess(claims) {
+        const req = { get: () => 'Bearer ' + jwt.sign(claims, process.env.SECRET_KEY) };
+        const res = { set() {}, sendStatus(code) { return code; } };
+        let granted = false;
+        const denied = await auth(req, res, () => { granted = true; });
+        return granted ? req.operator : denied;
+    }
+    const claims = { role: 'admin', sub: String(operator), username: 'operator' };
+    assert.equal(await adminAccess(claims), String(operator));
+    assert.equal(await adminAccess({ ...claims, role: 'consumer' }), 403);
+    assert.equal(await adminAccess({ ...claims, sub: String(new mongoose.Types.ObjectId()) }), 403);
+    const decision = (id, action) => decide(id, action, operator);
     await Promise.all([Saving.init(), Entry.init(), payout.Payout.init()]);
     process.env.GLB_PAYOUT_URL = 'https://payout.invalid/orders';
     process.env.GLB_PAYOUT_TOKEN = 'test';
@@ -54,8 +75,18 @@ test('combined balances, atomic transfers, external settlement and website repor
         amount: 15, destination: 'glb', upiPin: '1234' }, 2);
     assert.equal(bank.code, 200);
     const paymentId = String((await route(app, '/get-all-active-upi')).data.paymentId);
-    const external = { receiverUpiId: '9452919272@ibl', amount: 10, paymentId };
+    const external = { manualSettlement: true, receiverUpiId: '9452919272@ibl', amount: 10, paymentId };
+    delete process.env.GLB_PAYMENT_ADMIN_ID;
+    assert.equal((await send(external)).code, 400);
+    process.env.GLB_PAYMENT_ADMIN_ID = String(operator);
     assert.equal((await send(external)).code, 202);
+    const queue = await route(adminRouter, '/');
+    assert.equal(queue.data.pending.length, 1);
+    assert.equal(queue.data.pending[0].paise, 1000);
+    assert.equal(queue.data.pending[0].phone, undefined);
+    assert.equal(queue.data.pending[0].to, external.receiverUpiId);
+    const ttl = queue.data.pending[0].expiresAt.getTime() - queue.data.now;
+    assert.ok(ttl > 50000 && ttl <= 60000);
     assert.equal((await balance(1)).held, 10);
     assert.equal((await send({ amount: 6 })).code, 400);
     const list = async () => (await route(home, '/admin/external-transactions')).data.data;
@@ -64,11 +95,16 @@ test('combined balances, atomic transfers, external settlement and website repor
     const check = member => route(app, '/upi-transfer/:paymentId', { paymentId }, member);
     assert.equal((await check(2)).code, 404);
     assert.equal((await check(1)).code, 202);
-    await payout.Payout.updateOne({ _id: paymentId }, { nextCheck: new Date(0) });
     await payout.reconcile();
+    assert.equal((await check(1)).code, 202);
+    assert.equal((await list()).length, 0);
+    assert.equal((await decision(paymentId, 'approve')).status, 'approved');
+    assert.equal(await decision(paymentId, 'reject'), null);
     const success = await check(1);
     assert.equal(success.code, 200);
-    assert.equal(success.data.transaction.externalReference, 'TEST123');
+    assert.equal(success.data.transaction.settlement, 'manual');
+    assert.equal(success.data.transaction.to.status, 'confirmed_manually');
+    assert.equal(success.data.transaction.externalReference, undefined);
     assert.equal((await send(external)).code, 200);
     assert.equal((await balance(1)).balance, 5);
     assert.equal((await balance(1)).held, 0);
@@ -85,7 +121,23 @@ test('combined balances, atomic transfers, external settlement and website repor
     await Entry.create({ accountno: 111, holdername: 'Alice', phone: '123', branch: 'Main',
         deposit_amount: 10, deposit_by: 'ONLINE' });
     outcome = 'failed';
-    assert.equal((await send({ ...external, paymentId: String(new mongoose.Types.ObjectId()) })).code, 422);
+    const rejected = { ...external, paymentId: String(new mongoose.Types.ObjectId()) };
+    assert.equal((await send(rejected)).code, 202);
+    assert.equal((await decision(rejected.paymentId, 'reject')).status, 'rejected');
+    assert.equal((await send(rejected)).code, 422);
+    const expired = { ...external, paymentId: String(new mongoose.Types.ObjectId()) };
+    assert.equal((await send(expired)).code, 202);
+    await payout.Payout.updateOne({ _id: expired.paymentId }, { expiresAt: new Date(0) });
+    assert.equal(await decision(expired.paymentId, 'approve'), null);
+    assert.equal((await balance(1)).held, 0);
+    assert.equal((await route(app, '/upi-transfer/:paymentId', expired)).code, 422);
+    assert.equal((await send(expired)).code, 422);
+    assert.equal(global.fetch.mock.callCount(), 0);
+    // Legacy provider orders still reconcile independently.
+    await payout.Payout.create({ account: 111, paise: 1000, to: external.receiverUpiId,
+        status: 'pending', nextCheck: new Date(0) });
+    await payout.reconcile();
+    assert.equal(global.fetch.mock.callCount(), 1);
     assert.equal((await balance(1)).held, 0);
     assert.equal((await balance(1)).balance, 15);
     assert.equal((await list()).length, 1);
@@ -97,23 +149,24 @@ test('combined balances, atomic transfers, external settlement and website repor
     await Entry.create({ accountno: 333, holdername: 'Test', phone: '123', branch: 'Main',
         deposit_amount: 20.15, deposit_by: 'ONLINE' });
     const config = (await route(app, '/get-all-active-upi', {}, 3)).data;
-    assert.equal(config.localDebit, true);
+    assert.equal(config.manualSettlement, true);
     const local = overrides => route(app, '/upi-transfer', { senderUpiId: 'c@glbpay',
         receiverUpiId: '9452919272@axl', paymentId: String(config.paymentId),
-        amount: 70.35, upiPin: '1234', localDebit: true, ...overrides }, 3);
-    assert.equal((await local({ localDebit: false })).code, 400);
+        amount: 70.35, upiPin: '1234', manualSettlement: true, ...overrides }, 3);
+    assert.equal((await local({ manualSettlement: false })).code, 400);
     assert.equal((await local({ upiPin: '9999' })).code, 401);
     assert.equal((await local({ amount: 70.36 })).code, 400);
     const before = await balance(3);
     assert.equal(before.balance, 70.35);
     const [first, retry] = await Promise.all([local(), local()]);
-    assert.equal(first.code, 200);
-    assert.equal(retry.code, 200);
-    const tx = first.data.transaction;
-    assert.equal(String(tx.transactionId), String(retry.data.transaction.transactionId));
-    assert.equal(tx.to.status, 'not_sent');
+    assert.equal(first.code, 202);
+    assert.equal(retry.code, 202);
+    assert.equal((await balance(3)).held, 70.35);
+    const approvals = await Promise.all([decision(config.paymentId, 'approve'), decision(config.paymentId, 'approve')]);
+    assert.equal(approvals.filter(Boolean).length, 1);
+    const tx = (await local()).data.transaction;
+    assert.equal(tx.to.status, 'confirmed_manually');
     assert.equal(tx.debitStatus, 'posted');
-    assert.equal(tx.remainingBalance, 0);
     assert.equal((await balance(3)).balance, 0);
     const after = await balance(3);
     assert.equal(after.held, 0);
@@ -132,9 +185,9 @@ test('combined balances, atomic transfers, external settlement and website repor
     assert.equal(debits[0].branch, 'NA');
     assert.equal(debits[0].amount, -70.35);
     assert.equal(debits[0].type, 'DEBIT');
-    assert.match(debits[0].description, /UPI not sent.*9452919272@axl/);
+    assert.match(debits[0].description, /UPI to 9452919272@axl/);
     assert.equal(await Entry.countDocuments({ accountno: 9452919272 }), 0);
     process.env.GLB_PAYOUT_TOKEN = 'test';
-    assert.equal((await local()).data.transaction.to.status, 'not_sent');
+    assert.equal((await local()).data.transaction.to.status, 'confirmed_manually');
     assert.equal((await balance(3)).balance, 0);
 });

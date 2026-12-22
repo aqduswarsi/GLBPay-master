@@ -54,6 +54,8 @@ HomeRouter.post('/create-admin', async (req, res) => {
 })
 
 
+HomeRouter.use('/admin/payment-requests', require('./paymentRequests').router);
+
 //admin login api
 HomeRouter.post('/admin-login', async (req, res) => {
     try {
@@ -76,7 +78,7 @@ HomeRouter.post('/admin-login', async (req, res) => {
             return res.status(401).json({ msg: "Invalid password" })
         }
 
-        let jwttoken = jwt.sign({ username: is_valid_user.username }, SECRET_KEY, { expiresIn: "7d" });
+        let jwttoken = jwt.sign({ username: is_valid_user.username, role: "admin", sub: String(is_valid_user._id) }, SECRET_KEY, { expiresIn: "7d" });
 
         return res.status(200).json({ msg: "Admin login successfully !", token: jwttoken })
 

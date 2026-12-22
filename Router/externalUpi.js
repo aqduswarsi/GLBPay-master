@@ -8,15 +8,23 @@ const Payout = mongoose.model('GlbUpiPayout', new mongoose.Schema({
     account: Number, from: String, to: String, paise: Number,
     holder: String, phone: String, initialBalance: Number,
     status: { type: String, default: 'pending' }, reference: String,
-    nextCheck: Date
-}, { timestamps: true }).index({ status: 1, account: 1 }));
+    nextCheck: Date, expiresAt: Date, decidedAt: Date, operator: mongoose.Schema.Types.ObjectId,
+    member: Number, sourceId: mongoose.Schema.Types.ObjectId, qrName: String
+}, { timestamps: true }).index({ status: 1, account: 1 }).index({ status: 1, expiresAt: 1 }));
+
+function manualEnabled() {
+    return /^[a-f0-9]{24}$/.test(process.env.GLB_PAYMENT_ADMIN_ID || '');
+}
 
 function configured() {
     return Boolean(process.env.GLB_PAYOUT_TOKEN && /^https:\/\//.test(process.env.GLB_PAYOUT_URL || ''));
 }
 
 async function heldPaise(account, session) {
-    const holds = await Payout.find({ account, status: 'pending' }).session(session || null);
+    const holds = await Payout.find({ account, $or: [
+        { status: 'pending' },
+        { status: 'review', $expr: { $gt: ['$expiresAt', '$$NOW'] } }
+    ] }).session(session || null);
     return holds.reduce((sum, item) => sum + item.paise, 0);
 }
 
@@ -66,7 +74,13 @@ async function settle(order) {
     }
 }
 
+async function expireReviews() {
+    await Payout.updateMany({ status: 'review', $expr: { $lte: ['$expiresAt', '$$NOW'] } },
+        { $set: { status: 'expired' } });
+}
+
 async function reconcile() {
+    await expireReviews();
     if (!configured()) return;
     const order = await Payout.findOneAndUpdate({ status: 'pending', nextCheck: { $lte: new Date() } },
         { $set: { nextCheck: new Date(Date.now() + 60000) } }, { sort: { nextCheck: 1 }, returnDocument: 'after' });
@@ -74,16 +88,25 @@ async function reconcile() {
 }
 
 function respond(res, order) {
+    if (order.status === 'expired' || order.status === 'rejected') {
+        const reason = order.status === 'expired' ? 'Payment timed out.' : 'Payment cancelled.';
+        return res.status(422).json({ paymentId: order._id, msg: reason + ' No money was deducted from GLB.' });
+    }
+    if (order.status === 'review') return res.status(202).json({
+        paymentId: order._id, expiresAt: order.expiresAt, now: Date.now()
+    });
+    const manual = order.status === 'approved';
     if (order.status === 'failed') return res.status(422).json({ msg: 'UPI payout failed. No debit made.' });
     const local = order.status === 'debited';
-    if (!local && order.status !== 'completed') return res.status(202).json({
+    if (!manual && !local && order.status !== 'completed') return res.status(202).json({
         msg: 'Payment pending. Funds reserved. Do not pay again.', paymentId: order._id
     });
     return res.status(200).json({ msg: local ? 'GLB Debit Successful' : 'Payment Success', transaction: {
+        ...(manual && { settlement: 'manual', debitStatus: 'posted' }),
         ...(local && { debitStatus: 'posted', remainingBalance: (Math.round(order.initialBalance * 100) - order.paise) / 100 }),
         transactionId: order.ledgerId, paymentId: order._id, externalReference: order.reference,
         from: { account: order.account, upiId: order.from },
-        to: { upiId: order.to, name: order.to, status: local ? 'not_sent' : 'completed' },
+        to: { upiId: order.to, name: order.to, status: local ? 'not_sent' : manual ? 'confirmed_manually' : 'completed' },
         amount: order.paise / 100, timestamp: order.updatedAt, initialBalance: order.initialBalance
     } });
 }
@@ -93,11 +116,17 @@ async function status(req, res) {
     const id = req.params.paymentId;
     const missing = () => res.status(404).json({ msg: 'Payment not found' });
     if (!/^[a-f0-9]{24}$/.test(id)) return missing();
-    const order = await Payout.findById(id);
-    if (!order || !await Saving.exists({ saving_number: order.account, membership_id: req.cprofile.membership_no })) {
+    res.set?.('Cache-Control', 'no-store');
+    let order = await Payout.findById(id);
+    if (!order || (order.member && order.member !== Number(req.cprofile.membership_no)) || !await Saving.exists({ saving_number: order.account, membership_id: req.cprofile.membership_no })) {
         return missing();
+    }
+    if (order.status === 'review') {
+        await Payout.updateOne({ _id: id, status: 'review', $expr: { $lte: ['$expiresAt', '$$NOW'] } },
+            { $set: { status: 'expired' } });
+        order = await Payout.findById(id);
     }
     return respond(res, order);
 }
 
-module.exports = { Payout, configured, heldPaise, postDebit, settle, reconcile, respond, status };
+module.exports = { manualEnabled, Payout, configured, heldPaise, postDebit, settle, reconcile, respond, status, expireReviews };
