@@ -54,7 +54,7 @@ test('combined balances, atomic transfers, external settlement and website repor
         deposit_amount: 25.15, deposit_by: 'BANK' });
     async function route(router, path, body = {}, member = 1) {
         const handler = router.stack.find(r => r.route?.path === path).route.stack.at(-1).handle;
-        const res = { code: 200, status(code) { this.code = code; return this; }, json(data) { this.data = data; } };
+        const res = { code: 200, set() {}, sendStatus(code) { this.code = code; }, status(code) { this.code = code; return this; }, json(data) { this.data = data; } };
         await handler({ body, cprofile: { membership_no: member, name: 'Alice' }, query: {},
             params: { consumerId: String(member), paymentId: body.paymentId } }, res);
         return res;
@@ -71,9 +71,20 @@ test('combined balances, atomic transfers, external settlement and website repor
     const report = async member => (await route(home, '/consumer-txn/:consumerId', {}, member)).data.data;
     assert.ok((await report(1)).some(x => x.amount === -125.35 && x.type === 'DEBIT'));
     assert.ok((await report(2)).some(x => x.amount === 125.35 && x.type === 'CREDIT'));
+    const lookup = number => route(app, '/account-recipient', { accountNumber: number }, 2);
+    assert.equal((await lookup('111x')).code, 400);
+    assert.equal((await lookup('333')).code, 409);
+    const verified = await lookup('111');
+    assert.deepEqual(verified.data, { accountNumber: '111', name: 'Alice' });
+    const changed = await route(app, '/bank-transfer', { senderAccountNumber: 222, receiverAccountNumber: 111,
+        receiverName: 'Different', amount: 15, destination: 'glb', upiPin: '1234' }, 2);
+    assert.equal(changed.code, 400);
+    assert.equal((await balance(2)).balance, 127.35);
     const bank = await route(app, '/bank-transfer', { senderAccountNumber: 222, receiverAccountNumber: 111,
-        amount: 15, destination: 'glb', upiPin: '1234' }, 2);
+        receiverName: verified.data.name, amount: 15, destination: 'glb', upiPin: '1234' }, 2);
     assert.equal(bank.code, 200);
+    assert.equal((await balance(1)).balance, 15);
+    assert.equal((await balance(2)).balance, 112.35);
     const paymentId = String((await route(app, '/get-all-active-upi')).data.paymentId);
     const external = { manualSettlement: true, receiverUpiId: '9452919272@ibl', amount: 10, paymentId };
     process.env.GLB_PAYMENT_ADMIN_ID = 'invalid';

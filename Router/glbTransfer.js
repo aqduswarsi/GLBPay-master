@@ -106,6 +106,9 @@ function transfer(bank) {
                     throw new Rejected('No unique active GLB recipient found. No money was sent.');
                 }
                 const credit = matches[0];
+                if (bank && body.receiverName !== undefined && body.receiverName !== credit.account_holder?.trim()) {
+                    throw new Rejected('Recipient changed. Check the account number and name again.');
+                }
                 if (debit.saving_number === credit.saving_number) throw new Rejected('Cannot pay the same account.');
                 function entry(owner, value, description) {
                     return {
