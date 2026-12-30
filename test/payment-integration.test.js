@@ -218,4 +218,30 @@ test('combined balances, atomic transfers, external settlement and website repor
     process.env.GLB_PAYOUT_TOKEN = 'test';
     assert.equal((await local()).data.transaction.to.status, 'confirmed_manually');
     assert.equal((await balance(3)).balance, 0);
+
+    // Pay to Contact resolves the activated primary address, just like a GLB QR.
+    const phone = '9876543210';
+    const primary = '91' + phone + '@glbpay';
+    const contact = number => route(app, '/contact-recipient', { phone: number }, 4);
+    await Saving.collection.insertMany([
+        { ...base, membership_id: 4, saving_number: 444, account_holder: 'Sender', initital_d: '50', upiIds: ['sender@glbpay'] },
+        { ...base, membership_id: 5, saving_number: 555, account_holder: 'Recipient', initital_d: '0', upiIds: [primary] },
+        { ...base, membership_id: 5, saving_number: 556, account_holder: 'Secondary', initital_d: '0', upiIds: [phone + '-3@glbpay'] }
+    ]);
+    assert.equal((await contact('invalid')).code, 400);
+    assert.deepEqual((await contact('9876543211')).data, { kind: 'external' });
+    const match = await contact(phone);
+    assert.deepEqual(match.data, { kind: 'glb', upiId: primary, name: 'Recipient' });
+    const paid = await route(app, '/upi-transfer', { senderUpiId: 'sender@glbpay',
+        receiverUpiId: match.data.upiId, amount: 12.50, upiPin: '1234' }, 4);
+    assert.equal(paid.code, 200);
+    assert.equal(paid.data.transaction.to.status, 'completed');
+    assert.equal((await balance(4)).balance, 37.50);
+    assert.equal((await balance(5)).balance, 12.50);
+    assert.equal(await Entry.countDocuments({ accountno: 556 }), 0);
+    await Saving.updateOne({ saving_number: 555 }, { isUpiActive: false });
+    assert.equal((await contact(phone)).code, 409);
+    await Saving.updateOne({ saving_number: 555 }, { isUpiActive: true });
+    await Saving.updateOne({ saving_number: 556 }, { upiIds: [phone + '@glbpay'] });
+    assert.equal((await contact(phone)).code, 409);
 });
