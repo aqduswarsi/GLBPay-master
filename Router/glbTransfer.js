@@ -34,7 +34,24 @@ function accountFilter(value, bank) {
     return { upiIds: value.toLowerCase() };
 }
 
-function transfer(bank) {
+function bankDetails(body) {
+    const fields = { name: body.bankName, branch: body.branch, beneficiary: body.receiverName,
+        ifsc: body.ifscCode, note: body.note ?? '' };
+    for (const [key, value] of Object.entries(fields)) {
+        if (typeof value !== 'string' || value.length > 120 || (key !== 'note' && !value.trim()) ||
+            /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(value)) {
+            throw new Rejected('Invalid bank details.');
+        }
+        fields[key] = value.trim();
+    }
+    if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(fields.ifsc) ||
+        typeof body.receiverAccountNumber !== 'string' || !/^\d{6,24}$/.test(body.receiverAccountNumber)) {
+        throw new Rejected('Check the account number and IFSC.');
+    }
+    return fields;
+}
+
+function transfer(bank, otherBank = false) {
     return async (req, res) => {
         const sender = req.cprofile;
         if (!sender?.membership_no) return res.status(401).json({ msg: 'Unauthorized access' });
@@ -43,7 +60,8 @@ function transfer(bank) {
         const from = bank ? body.senderAccountNumber : body.senderUpiId;
         const to = bank ? body.receiverAccountNumber : body.receiverUpiId;
         try {
-            if (bank && (body.destination !== 'glb' || body.ifscCode)) {
+            const details = otherBank ? bankDetails(body) : null;
+            if (bank && !otherBank && (body.destination !== 'glb' || body.ifscCode)) {
                 throw new Rejected('External bank transfers are unavailable. No money was sent.');
             }
             if (typeof amount !== 'number' || amount < 1 || amount > 200000 ||
@@ -51,8 +69,8 @@ function transfer(bank) {
                 throw new Rejected('Enter a valid amount with up to two decimal places.');
             }
             const source = { ...accountFilter(from, bank), membership_id: sender.membership_no, isUpiActive: true };
-            const external = !bank && typeof to === 'string' && !/@glbpay$/i.test(to);
-            if (external && !/^[a-z0-9._-]+@[a-z0-9.-]+$/i.test(to)) throw new Rejected('Invalid UPI ID.');
+            const external = otherBank || (!bank && typeof to === 'string' && !/@glbpay$/i.test(to));
+            if (external && !otherBank && !/^[a-z0-9._-]+@[a-z0-9.-]+$/i.test(to)) throw new Rejected('Invalid UPI ID.');
             if (external && (typeof body.paymentId !== 'string' || !/^[a-f0-9]{24}$/.test(body.paymentId))) {
                 throw new Rejected('Refresh the payment screen to start a new transfer.');
             }
@@ -73,7 +91,10 @@ function transfer(bank) {
                 if (external) {
                     const existing = await payouts.Payout.findById(body.paymentId).session(session);
                     if (existing) {
-                        if (existing.account !== debit.saving_number || existing.from !== from ||
+                        if (Boolean(existing.bank) !== otherBank ||
+                            (otherBank && String(existing.sourceId) !== String(debit._id)) ||
+                            (otherBank && Object.keys(details).some(k => existing.bank[k] !== details[k])) ||
+                            existing.account !== debit.saving_number || existing.from !== String(from) ||
                             existing.to !== to || existing.paise !== paise(amount)) throw new Rejected('Payment ID already used.');
                         return existing;
                     }
@@ -89,13 +110,14 @@ function transfer(bank) {
                     if (!await payouts.paymentOperator()) {
                         throw new Rejected('External payments are temporarily unavailable. No money was deducted.');
                     }
-                    if (body.manualSettlement !== true || body.localDebit) {
+                    if ((!otherBank && body.manualSettlement !== true) || body.localDebit) {
                         throw new Rejected('Update GLB Pay to continue. No money was deducted.');
                     }
                     const [order] = await payouts.Payout.create([{
                         _id: body.paymentId, account: debit.saving_number, from, to, paise: paise(amount),
                         holder: debit.account_holder, phone: debit.phone, initialBalance: before / 100,
-                        status: 'review', expiresAt: new Date(Date.now() + 60000),
+                        ...(otherBank ? { status: 'bankReview', bank: details } :
+                            { status: 'review', expiresAt: new Date(Date.now() + 60000) }),
                         sourceId: debit._id, member: sender.membership_no,
                         qrName: typeof body.qrName === 'string' ? body.qrName.slice(0, 80) : ''
                     }], { session });
@@ -136,6 +158,7 @@ function transfer(bank) {
                     transactionId: sent._id, creditId: received._id, initialBalance: before / 100, remainingBalance: (before - paise(amount)) / 100
                 };
             }, { readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' } });
+            if (otherBank) return res.status(200).json({ paymentId: transaction._id });
             if (external) return payouts.respond(res, transaction);
             return res.status(200).json({ msg: 'Payment Success', transaction });
         } catch (error) {

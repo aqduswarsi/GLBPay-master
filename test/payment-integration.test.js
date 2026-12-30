@@ -244,4 +244,36 @@ test('combined balances, atomic transfers, external settlement and website repor
     await Saving.updateOne({ saving_number: 555 }, { isUpiActive: true });
     await Saving.updateOne({ saving_number: 556 }, { upiIds: [phone + '@glbpay'] });
     assert.equal((await contact(phone)).code, 409);
+
+    const other = { paymentId: String(new mongoose.Types.ObjectId()), senderAccountNumber: 444,
+        receiverAccountNumber: '000123456789', receiverName: 'Beneficiary', ifscCode: 'ABCD0123456',
+        bankName: 'Example Bank', branch: 'Main', note: 'Rent', amount: 25.25, upiPin: '1234' };
+    const submit = changes => route(app, '/other-bank', { ...other, ...changes }, 4);
+    assert.equal((await submit({ ifscCode: 'bad' })).code, 400);
+    assert.equal((await submit({ upiPin: '9999' })).code, 401);
+    assert.equal((await submit()).code, 200);
+    assert.equal((await submit()).code, 200);
+    assert.equal((await submit({ receiverName: 'Changed' })).code, 400);
+    await payout.expireReviews();
+    assert.equal((await balance(4)).balance, 37.5);
+    assert.equal((await balance(4)).held, 25.25);
+    const bankQueue = (await route(adminRouter, '/')).data;
+    assert.equal(bankQueue.bankPending[0].bank.note, 'Rent');
+    assert.equal(bankQueue.bankPending[0].to, '000123456789');
+    assert.ok(!bankQueue.pending.some(x => String(x._id) === other.paymentId));
+    assert.equal((await route(app, '/bank-receipts', {}, 5)).data.data.length, 0);
+    assert.equal((await submit({ paymentId: String(new mongoose.Types.ObjectId()) })).code, 400);
+    await decision(other.paymentId, 'reject');
+    assert.equal((await balance(4)).held, 0);
+    assert.equal((await balance(4)).balance, 37.5);
+    const id = String(new mongoose.Types.ObjectId());
+    assert.equal((await submit({ paymentId: id })).code, 200);
+    const decisions = await Promise.all([decision(id, 'approve'), decision(id, 'approve')]);
+    assert.equal(decisions.filter(Boolean).length, 1);
+    assert.equal((await balance(4)).balance, 12.25);
+    assert.equal((await balance(4)).held, 0);
+    assert.equal((await route(app, '/recent-txn', {}, 4)).data.data[0].name, 'Beneficiary');
+    assert.equal((await route(app, '/all-txn', {}, 4)).data.data[0].channel, 'otherBank');
+    const bankRows = (await route(app, '/bank-receipts', {}, 4)).data.data;
+    assert.equal(bankRows.find(row => String(row._id) === id).status, 'approved');
 });

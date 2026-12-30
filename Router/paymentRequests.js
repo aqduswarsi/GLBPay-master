@@ -26,7 +26,7 @@ async function authorize(req, res, next) {
 async function decide(id, decision, operator) {
     if (!['approve', 'reject'].includes(decision)) return null;
     return Saving.db.transaction(async session => {
-        const review = await Payout.findOne({ _id: id, status: 'review' }).session(session);
+        const review = await Payout.findOne({ _id: id, status: { $in: ['review', 'bankReview'] } }).session(session);
         if (!review) return null;
         const approve = decision === 'approve';
         if (approve) {
@@ -37,7 +37,8 @@ async function decide(id, decision, operator) {
             if (!source) throw new Error('Account changed');
         }
         const order = await Payout.findOneAndUpdate({
-            _id: id, status: 'review', $expr: { $gt: ['$expiresAt', '$$NOW'] }
+            _id: id, status: review.status,
+            ...(review.status === 'review' && { $expr: { $gt: ['$expiresAt', '$$NOW'] } })
         }, { $set: { status: approve ? 'approved' : 'rejected', operator },
             $currentDate: { decidedAt: true } }, { session, returnDocument: 'after' });
         if (order && approve) await postDebit(order, session);
@@ -49,12 +50,15 @@ router.use(authorize);
 router.get('/', async (req, res) => {
     await expireReviews();
     const fields = 'holder account to paise qrName status expiresAt createdAt decidedAt';
-    const [pending, recent] = await Promise.all([
+    const [pending, recent, bankPending, bankRecent] = await Promise.all([
         Payout.find({ status: 'review' }, fields).sort({ expiresAt: 1 }).lean(),
-        Payout.find({ status: { $in: ['approved','rejected','expired'] } }, fields)
-            .sort({ createdAt: -1 }).limit(40).lean()
+        Payout.find({ bank: { $exists: false }, status: { $in: ['approved','rejected','expired'] } }, fields)
+            .sort({ createdAt: -1 }).limit(40).lean(),
+        Payout.find({ status: 'bankReview' }, fields + ' bank phone').sort({ createdAt: 1 }).lean(),
+        Payout.find({ bank: { $exists: true }, status: { $in: ['approved', 'rejected'] } },
+            fields + ' bank').sort({ decidedAt: -1 }).limit(40).lean()
     ]);
-    res.json({ pending, recent, now: Date.now() });
+    res.json({ pending, recent, bankPending, bankRecent, now: Date.now() });
 });
 
 router.post('/:id/:decision', async (req, res) => {

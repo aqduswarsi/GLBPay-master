@@ -637,6 +637,24 @@ AppRouter.get('/get-account-upi/:accountNumber', fetchProfileConsumer, async (re
 
 
 // 11. Bank Transfer (Account to Account + UPI PIN Required)
+AppRouter.post('/other-bank', fetchProfileConsumer, transfer(true, true));
+AppRouter.get('/bank-receipts', fetchProfileConsumer, async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const member = req.cprofile?.membership_no;
+    if (!member) return res.sendStatus(401);
+    const filter = { member, bank: { $exists: true } };
+    if (req.query.id !== undefined) {
+        if (typeof req.query.id !== 'string' || !/^[a-f0-9]{24}$/.test(req.query.id)) return res.sendStatus(400);
+        filter._id = req.query.id;
+    }
+    const fields = 'account to bank paise status createdAt decidedAt';
+    const [open, closed] = await Promise.all([
+        payouts.Payout.find({ ...filter, status: 'bankReview' }, fields).sort({ createdAt: -1 }).lean(),
+        payouts.Payout.find({ ...filter, status: { $in: ['approved', 'rejected'] } }, fields)
+            .sort({ createdAt: -1 }).limit(50).lean()
+    ]);
+    res.json({ data: [...new Map([...open, ...closed].map(row => [String(row._id), row])).values()] });
+});
 AppRouter.post('/bank-transfer', fetchProfileConsumer, transfer(true));
 
 // 12. Get All UPI IDs
@@ -836,6 +854,13 @@ AppRouter.get('/recent-txn', fetchProfileConsumer, async (req, res) => {
                     id: t._id, date: t.createdAt, account: t.accountno,
                     name: 'GLB debit only', amount, type: 'DEBIT',
                     desc: t.deposit_by, transactionType: 'Debited'
+                };
+            }
+            if (!isCredit && t.deposit_by?.startsWith('Other bank transfer to ')) {
+                return {
+                    id: t._id, date: t.createdAt, account: t.accountno,
+                    name: t.counterpartyName || t.deposit_by, amount, type: 'DEBIT',
+                    desc: t.deposit_by, transactionType: 'Sent'
                 };
             }
             let otherPartyName = '';

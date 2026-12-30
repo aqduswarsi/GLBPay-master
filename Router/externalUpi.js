@@ -10,7 +10,10 @@ const Payout = mongoose.model('GlbUpiPayout', new mongoose.Schema({
     holder: String, phone: String, initialBalance: Number,
     status: { type: String, default: 'pending' }, reference: String,
     nextCheck: Date, expiresAt: Date, decidedAt: Date, operator: mongoose.Schema.Types.ObjectId,
-    member: Number, sourceId: mongoose.Schema.Types.ObjectId, qrName: String
+    member: Number, sourceId: mongoose.Schema.Types.ObjectId, qrName: String,
+    bank: { type: new mongoose.Schema({
+        name: String, ifsc: String, branch: String, beneficiary: String, note: String
+    }, { _id: false }) }
 }, { timestamps: true }).index({ status: 1, account: 1 }).index({ status: 1, expiresAt: 1 }));
 
 // Reuse the existing operator on single-admin installations. Never select an
@@ -29,20 +32,22 @@ function configured() {
 
 async function heldPaise(account, session) {
     const holds = await Payout.find({ account, $or: [
-        { status: 'pending' },
+        { status: 'pending' }, { status: 'bankReview' },
         { status: 'review', $expr: { $gt: ['$expiresAt', '$$NOW'] } }
     ] }).session(session || null);
     return holds.reduce((sum, item) => sum + item.paise, 0);
 }
 
 async function postDebit(order, session) {
-    const description = order.status === 'debited'
+    const description = order.bank
+        ? 'Other bank transfer to ' + order.bank.ifsc + ' •••• ' + order.to.slice(-4)
+        : order.status === 'debited'
         ? 'GLB debit only (UPI not sent): ' + order.to
         : 'UPI to ' + order.to + ' (From: ' + order.from + ')';
     await Entry.create([{
         _id: order.ledgerId, accountno: order.account, holdername: order.holder,
         phone: order.phone, branch: 'NA', deposit_amount: -order.paise / 100,
-        deposit_by: description
+        deposit_by: description, counterpartyName: order.bank?.beneficiary
     }], { session });
 }
 
@@ -125,7 +130,7 @@ async function status(req, res) {
     if (!/^[a-f0-9]{24}$/.test(id)) return missing();
     res.set?.('Cache-Control', 'no-store');
     let order = await Payout.findById(id);
-    if (!order || (order.member && order.member !== Number(req.cprofile.membership_no)) || !await Saving.exists({ saving_number: order.account, membership_id: req.cprofile.membership_no })) {
+    if (!order || order.bank || (order.member && order.member !== Number(req.cprofile.membership_no)) || !await Saving.exists({ saving_number: order.account, membership_id: req.cprofile.membership_no })) {
         return missing();
     }
     if (order.status === 'review') {

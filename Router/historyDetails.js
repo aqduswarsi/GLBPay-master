@@ -6,6 +6,9 @@ module.exports = function historyDetails(entry) {
     if (!credit && text.startsWith('GLB debit only (UPI not sent): ')) {
         return { channel: 'ledger', notSent: true, name: 'GLB debit only' };
     }
+    if (!credit && text.startsWith('Other bank transfer to ')) {
+        return { channel: 'otherBank', name: entry.counterpartyName || text };
+    }
     const match = credit
         ? /^(UPI|Bank transfer) from (.+) \(([^()\s]+)\)$/.exec(text)
         : /^(UPI|Bank transfer) to ([^()\s]+)(?: \(From: [^()]+\))?$/.exec(text);
