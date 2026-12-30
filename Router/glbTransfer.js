@@ -110,17 +110,17 @@ function transfer(bank) {
                     throw new Rejected('Recipient changed. Check the account number and name again.');
                 }
                 if (debit.saving_number === credit.saving_number) throw new Rejected('Cannot pay the same account.');
-                function entry(owner, value, description) {
+                function entry(owner, value, description, counterpartyName) {
                     return {
                         accountno: owner.saving_number, holdername: owner.account_holder,
                         phone: owner.phone, branch: owner.branch,
-                        deposit_amount: value, deposit_by: description
+                        deposit_amount: value, deposit_by: description, counterpartyName
                     };
                 }
                 const kind = bank ? 'Bank transfer' : 'UPI';
                 const [sent, received] = await Entry.insertMany([
-                    entry(debit, -amount, `${kind} to ${to}`),
-                    entry(credit, amount, `${kind} from ${sender.name} (${from})`)
+                    entry(debit, -amount, `${kind} to ${to}`, credit.account_holder),
+                    entry(credit, amount, `${kind} from ${sender.name} (${from})`, debit.account_holder)
                 ], { session, ordered: true });
                 // Abort before commit unless both postings match the authorized transfer.
                 if (!sent?._id || !received?._id || String(sent._id) === String(received._id) ||

@@ -85,6 +85,15 @@ test('combined balances, atomic transfers, external settlement and website repor
     assert.equal(bank.code, 200);
     assert.equal((await balance(1)).balance, 15);
     assert.equal((await balance(2)).balance, 112.35);
+    const history = (await route(app, '/all-txn', {}, 2)).data.data;
+    const outgoing = history.find(t => t.channel === 'bank');
+    assert.equal(outgoing.name, 'Alice');
+    assert.equal(outgoing.address, '111');
+    assert.equal(outgoing.type, 'DEBIT');
+    const incoming = history.find(t => t.channel === 'upi');
+    assert.equal(incoming.address, 'a@glbpay');
+    assert.equal(incoming.type, 'CREDIT');
+    assert.ok(history.every(t => t.account === 222));
     const paymentId = String((await route(app, '/get-all-active-upi')).data.paymentId);
     const external = { manualSettlement: true, receiverUpiId: '9452919272@ibl', amount: 10, paymentId };
     process.env.GLB_PAYMENT_ADMIN_ID = 'invalid';

@@ -900,47 +900,17 @@ AppRouter.get('/all-txn', fetchProfileConsumer, async (req, res) => {
 
         if (!txns.length) return res.status(404).json({ msg: "No transactions" });
 
+        const historyDetails = require('./historyDetails');
         const data = txns.map(t => {
-            const isCredit = t.deposit_amount > 0;
-            const amount = Math.abs(Number(t.deposit_amount));
-            
-            if (!isCredit && t.deposit_by?.startsWith('GLB debit only (UPI not sent): ')) {
-                return {
-                    id: t._id, date: t.createdAt, account: t.accountno,
-                    name: 'GLB debit only', amount, type: 'DEBIT',
-                    desc: t.deposit_by, transactionType: 'Debited'
-                };
-            }
-            let otherPartyName = '';
-            
-            if (isCredit) {
-                // CREDIT: paisa aaya, holdername mein sender ka naam hai
-                otherPartyName = t.holdername || 'Unknown';
-            } else {
-                // DEBIT: paisa gaya, deposit_by se receiver ka naam nikalo
-                if (t.deposit_by) {
-                    // Try to extract from "UPI to xxx@..."
-                    const upiMatch = t.deposit_by.match(/UPI to ([^@]+)@/);
-                    if (upiMatch) {
-                        otherPartyName = upiMatch[1];
-                    } else {
-                        // Agar UPI format nahi hai toh holdername use karo
-                        otherPartyName = t.holdername || 'Unknown';
-                    }
-                } else {
-                    otherPartyName = 'Unknown';
-                }
-            }
-
+            const credit = t.deposit_amount > 0;
+            const details = historyDetails(t);
             return {
-                id: t._id,
-                date: t.createdAt,
-                account: t.accountno,
-                name: otherPartyName,
-                amount: amount,
-                type: isCredit ? 'CREDIT' : 'DEBIT',
-                desc: isCredit ? `${otherPartyName} ne bheje` : `${otherPartyName} ko bheje`,
-                transactionType: isCredit ? 'Received' : 'Sent'
+                id: t._id, date: t.createdAt, account: t.accountno,
+                amount: Math.abs(Number(t.deposit_amount)),
+                type: credit ? 'CREDIT' : 'DEBIT',
+                transactionType: credit ? 'Received' : details.notSent ? 'Debited' : 'Sent',
+                desc: details.notSent ? t.deposit_by : details.name,
+                ...details
             };
         });
 
