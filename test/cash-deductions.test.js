@@ -21,7 +21,7 @@ test('cash withdrawal authorization, reservations, atomic posting and retry', {
     await Promise.all([Saving.init(), Entry.init(), Payout.init(), mongoose.model('CashDeduction').init()]);
     await Admin.collection.insertOne({ _id: id, username: 'cashier' });
     await Saving.collection.insertOne({ saving_number: 123, membership_id: 9, account_holder: 'Test',
-        initital_d: '100', minimum_d: '10', phone: '000', branch: 'Main' });
+        initital_d: '100', minimum_d: '10', phone: '9876543210', branch: 'Main' });
     await Payout.collection.insertOne({ account: 123, status: 'bankReview', paise: 2000 });
     const app = express().use(express.json()).use(home);
     const server = app.listen(0, '127.0.0.1');
@@ -36,11 +36,25 @@ test('cash withdrawal authorization, reservations, atomic posting and retry', {
     const lookup = async () => (await call(root + 'lookup', { account: 123 })).json();
     const approve = body => call(root + 'approve', body);
     const info = await lookup();
-    assert.equal(info.available, 7000);
+    assert.equal(info.available, 8000);
+    assert.equal('minimum' in info, false);
+    const search = async query => (await call(root + 'lookup', { query })).json();
+    assert.equal((await search('123')).phone, '9876543210');
+    assert.equal((await search('919876543210')).account, 123);
+    await Saving.collection.insertOne({ saving_number: 456, membership_id: 10, account_holder: 'Second',
+        initital_d: '145', minimum_d: '69', phone: '9876543210', branch: 'Main' });
+    const { matches } = await search('9876543210');
+    assert.deepEqual(matches.map(row => row.account), [123, 456]);
+    assert.equal((await call(root + 'lookup', { account: 456, source: info.source })).status, 400);
+    const selected = await (await call(root + 'lookup', matches[1])).json();
+    assert.equal(selected.available, 14500);
+    await require('../Models/ConsumerModel').collection.insertOne({ membership_no: 10, phone: '9988776655' });
+    assert.equal((await search('9988776655')).account, 456);
+    assert.equal((await call(root + 'lookup', { query: 'invalid' })).status, 400);
     const data = { ...info, approved: true, amount: 6001, reason: 'Cash voucher 37' };
     assert.equal((await call(root + 'approve', data, 'consumer')).status, 403);
     for (const patch of [{ approved: false }, { amount: -1 }, { amount: 1.5 }, { reason: '' },
-        { amount: 7001 }, { holder: 'Other' }]) {
+        { amount: 8001 }, { holder: 'Other' }]) {
         assert.equal((await approve({ ...data, ...patch })).status, 400);
     }
     const results = await Promise.all([approve(data), approve(data)]);
@@ -54,10 +68,12 @@ test('cash withdrawal authorization, reservations, atomic posting and retry', {
     assert.equal(entry.deposit_amount, -60.01);
     assert.equal(require('../Router/historyDetails')(entry).name, 'Cash withdrawal');
     const latest = await lookup();
-    assert.equal(latest.available, 999);
+    assert.equal(latest.available, 1999);
     assert.equal(latest.recent.length, 1);
-    const race = await Promise.all([approve({ ...data, ...latest, amount: 999 }),
-        approve({ ...data, ...latest, reference: String(new mongoose.Types.ObjectId()), amount: 999 })]);
+    const race = await Promise.all([approve({ ...data, ...latest, amount: 1999 }),
+        approve({ ...data, ...latest, reference: String(new mongoose.Types.ObjectId()), amount: 1999 })]);
     assert.deepEqual(race.map(r => r.status).sort(), [200, 400]);
     assert.equal((await lookup()).available, 0);
+    const full = await approve({ ...selected, approved: true, amount: 14500, reason: 'Cash paid' });
+    assert.equal((await full.json()).after, 0);
 });
