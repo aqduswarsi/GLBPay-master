@@ -1,3 +1,4 @@
+const { brandName } = require('../config/brand');
 const payouts = require('./externalUpi');
 const { balancePaise, transfer } = require('./glbTransfer');
 const { isPin, verifyPin } = require('./verifyPin');
@@ -852,8 +853,8 @@ AppRouter.get('/recent-txn', fetchProfileConsumer, async (req, res) => {
             if (!isCredit && t.deposit_by?.startsWith('GLB debit only (UPI not sent): ')) {
                 return {
                     id: t._id, date: t.createdAt, account: t.accountno,
-                    name: 'GLB debit only', amount, type: 'DEBIT',
-                    desc: t.deposit_by, transactionType: 'Debited'
+                    name: `${brandName} debit only`, amount, type: 'DEBIT',
+                    desc: t.deposit_by.replace(/^GLB/, brandName), transactionType: 'Debited'
                 };
             }
             if (!isCredit && t.deposit_by?.startsWith('Other bank transfer to ')) {

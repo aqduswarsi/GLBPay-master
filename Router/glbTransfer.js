@@ -1,3 +1,4 @@
+const { brandName } = require('../config/brand');
 const payouts = require('./externalUpi');
 const Saving = require('../Models/SavingModel');
 const Entry = require('../Models/RenuwalSaving');
@@ -24,12 +25,12 @@ class Rejected extends Error {}
 function accountFilter(value, bank) {
     if (bank) {
         if (!['string', 'number'].includes(typeof value) || !/^[1-9]\d*$/.test(String(value)) || !Number.isSafeInteger(Number(value))) {
-            throw new Rejected('Invalid GLB account number.');
+            throw new Rejected(`Invalid ${brandName} account number.`);
         }
         return { saving_number: Number(value) };
     }
     if (typeof value !== 'string' || !/^[a-z0-9._-]+@glbpay$/i.test(value)) {
-        throw new Rejected('Invalid GLB UPI ID.');
+        throw new Rejected(`Invalid ${brandName} UPI ID.`);
     }
     return { upiIds: value.toLowerCase() };
 }
@@ -76,7 +77,7 @@ function transfer(bank, otherBank = false) {
             }
             const target = external ? null : accountFilter(to, bank);
             const sources = await Saving.find(source).limit(2).select('+upiPin');
-            if (sources.length !== 1) throw new Rejected('Select a unique active GLB account.');
+            if (sources.length !== 1) throw new Rejected(`Select a unique active ${brandName} account.`);
             const account = sources[0];
             if (!await verifyPin(account, upiPin, res)) return;
 
@@ -111,7 +112,7 @@ function transfer(bank, otherBank = false) {
                         throw new Rejected('External payments are temporarily unavailable. No money was deducted.');
                     }
                     if ((!otherBank && body.manualSettlement !== true) || body.localDebit) {
-                        throw new Rejected('Update GLB Pay to continue. No money was deducted.');
+                        throw new Rejected(`Update ${brandName} to continue. No money was deducted.`);
                     }
                     const [order] = await payouts.Payout.create([{
                         _id: body.paymentId, account: debit.saving_number, from, to, paise: paise(amount),
@@ -125,7 +126,7 @@ function transfer(bank, otherBank = false) {
                 }
                 const matches = await Saving.find(target).session(session).limit(2);
                 if (matches.length !== 1 || !matches[0].isUpiActive) {
-                    throw new Rejected('No unique active GLB recipient found. No money was sent.');
+                    throw new Rejected(`No unique active ${brandName} recipient found. No money was sent.`);
                 }
                 const credit = matches[0];
                 if (bank && body.receiverName !== undefined && body.receiverName !== credit.account_holder?.trim()) {

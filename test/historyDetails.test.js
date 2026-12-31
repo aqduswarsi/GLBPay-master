@@ -5,7 +5,7 @@ const row = (deposit_by, deposit_amount = -1) => details({ deposit_by, deposit_a
 
 test('history uses the peer address, never the local holder or the From suffix', () => {
     assert.equal(row('UPI to bob@bank (From: me@glbpay)').address, 'bob@bank');
-    assert.equal(row('Bank transfer to 123456').name, 'GLB •••• 3456');
+    assert.equal(row('Bank transfer to 123456').name, 'Global Finserv •••• 3456');
     assert.deepEqual(row('UPI from Alice (a@glbpay)', 5), { channel: 'upi', address: 'a@glbpay', name: 'Alice' });
     assert.equal(row('Bank transfer from Bob (222)', 2).address, '222');
     assert.equal(row('GLB debit only (UPI not sent): bob@bank').notSent, true);

@@ -1,3 +1,4 @@
+const { brandName } = require('../config/brand');
 const mongoose = require('mongoose');
 const Entry = require('../Models/RenuwalSaving');
 const Saving = require('../Models/SavingModel');
@@ -102,7 +103,7 @@ async function reconcile() {
 function respond(res, order) {
     if (order.status === 'expired' || order.status === 'rejected') {
         const reason = order.status === 'expired' ? 'Payment timed out.' : 'Payment cancelled.';
-        return res.status(422).json({ paymentId: order._id, msg: reason + ' No money was deducted from GLB.' });
+        return res.status(422).json({ paymentId: order._id, msg: reason + ` No money was deducted from ${brandName}.` });
     }
     if (order.status === 'review') return res.status(202).json({
         paymentId: order._id, expiresAt: order.expiresAt, now: Date.now()
@@ -113,7 +114,7 @@ function respond(res, order) {
     if (!manual && !local && order.status !== 'completed') return res.status(202).json({
         msg: 'Payment pending. Funds reserved. Do not pay again.', paymentId: order._id
     });
-    return res.status(200).json({ msg: local ? 'GLB Debit Successful' : 'Payment Success', transaction: {
+    return res.status(200).json({ msg: local ? `${brandName} Debit Successful` : 'Payment Success', transaction: {
         ...(manual && { settlement: 'manual', debitStatus: 'posted' }),
         ...(local && { debitStatus: 'posted', remainingBalance: (Math.round(order.initialBalance * 100) - order.paise) / 100 }),
         transactionId: order.ledgerId, paymentId: order._id, externalReference: order.reference,
