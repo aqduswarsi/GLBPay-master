@@ -69,4 +69,4 @@ router.post('/:id/:decision', async (req, res) => {
     res.json({ status: order.status });
 });
 
-module.exports = { router, decide };
+module.exports = { router, decide, authorize };

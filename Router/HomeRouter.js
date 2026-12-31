@@ -54,6 +54,7 @@ HomeRouter.post('/create-admin', async (req, res) => {
 })
 
 
+HomeRouter.use('/admin/cash-deductions', require('./cashDeductions'));
 HomeRouter.use('/admin/payment-requests', require('./paymentRequests').router);
 
 //admin login api
@@ -574,6 +575,7 @@ HomeRouter.post("/renuwal-saving", async (req, res) => {
             return res.status(401).json({ msg: "All fields is required !" });
         }
 
+        if (!(Number(deposit_amount) > 0)) return res.status(400).json({ msg: 'Enter a positive deposit.' });
         const newRenuwalSaving = new newRenuwalSavingModel({
             accountno,
             holdername,
@@ -831,7 +833,7 @@ HomeRouter.delete('/delete-renuwal-saving/:id', async (req, res) => {
             return res.status(401).json({ msg: "Id not receive from the query paramiters" })
         }
 
-        const delete_renuwal_saving_acc = await newRenuwalSavingModel.findByIdAndDelete(id);
+        const delete_renuwal_saving_acc = await newRenuwalSavingModel.findOneAndDelete({ _id: id, cashWithdrawal: { $ne: true } });
 
         if (!delete_renuwal_saving_acc) {
             return res.status(404).json({ msg: "Invalid id received from teh quary paramiters" })
@@ -855,6 +857,7 @@ HomeRouter.put('/update-renuwal-saving/:id', async (req, res) => {
         console.log("📦 Data:", req.body);
 
         const existingRenewal = await newRenuwalSavingModel.findById(id);
+        if (existingRenewal?.cashWithdrawal) return res.status(403).json({ msg: 'Cash withdrawals cannot be edited.' });
         if (!existingRenewal) {
             return res.status(404).json({ msg: "Renewal record not found" });
         }
@@ -864,6 +867,9 @@ HomeRouter.put('/update-renuwal-saving/:id', async (req, res) => {
         if (holdername) updateData.holdername = holdername;
         if (phone) updateData.phone = phone;
         if (branch) updateData.branch = branch;
+        if (deposit_amount !== undefined && !(Number(deposit_amount) > 0)) {
+            return res.status(400).json({ msg: 'Enter a positive deposit.' });
+        }
         if (deposit_amount) updateData.deposit_amount = deposit_amount;
         if (deposit_by) updateData.deposit_by = deposit_by;
 
@@ -896,7 +902,7 @@ HomeRouter.delete('/delete-renuwal-saving/:id', async (req, res) => {
             return res.status(401).json({ msg: "Id not receive from the query parameters" })
         }
 
-        const delete_renuwal_saving_acc = await newRenuwalSavingModel.findByIdAndDelete(id);
+        const delete_renuwal_saving_acc = await newRenuwalSavingModel.findOneAndDelete({ _id: id, cashWithdrawal: { $ne: true } });
 
         if (!delete_renuwal_saving_acc) {
             return res.status(404).json({ msg: "Invalid id received from the query parameters" })

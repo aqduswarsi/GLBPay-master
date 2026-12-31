@@ -169,4 +169,4 @@ function transfer(bank, otherBank = false) {
     };
 }
 
-module.exports = { balancePaise, transfer };
+module.exports = { balancePaise, paise, transfer };

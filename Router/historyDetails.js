@@ -2,6 +2,7 @@ const { brandName } = require('../config/brand');
 // Decode only known ledger formats. The holdername on both postings belongs
 // to the local account, so it cannot identify the other party.
 module.exports = function historyDetails(entry) {
+    if (entry.cashWithdrawal) return { channel: 'ledger', name: 'Cash withdrawal' };
     const credit = entry.deposit_amount > 0;
     const text = entry.deposit_by || '';
     if (!credit && text.startsWith('GLB debit only (UPI not sent): ')) {

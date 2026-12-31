@@ -29,6 +29,7 @@ const RenuwalSavingSchema = new mongoose.Schema({
         type: String,
         default: null
     },
+    cashWithdrawal: Boolean,
     counterpartyName: String,
     deposit_by: {
         type: String,
